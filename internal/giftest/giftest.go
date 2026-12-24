@@ -163,6 +163,35 @@ func Fixtures() []Fixture {
 			},
 		},
 		{
+			Name: "input-disposal-4",
+			Why:  "input frames using the undefined disposal method 4, which browsers treat as DisposalPrevious",
+			GIF: func() *gif.GIF {
+				pal := basePalette()
+				first := filled(image.Rect(0, 0, fw, fh), pal, 1)
+				second := filled(image.Rect(4, 4, 10, 9), pal, 2)
+				third := filled(image.Rect(1, 1, 7, 6), pal, 3)
+				return animation([]*image.Paletted{first, second, third},
+					[]int{10, 10, 10},
+					[]byte{gif.DisposalNone, 4, gif.DisposalNone},
+					pal)
+			},
+		},
+		{
+			Name: "no-graphic-control",
+			Why:  "an opaque frame with no delay or disposal method, which encoders write without a graphic control extension, after one that is cleared",
+			GIF: func() *gif.GIF {
+				pal := color.Palette{color.Black, color.White, color.RGBA{R: 0xFF, A: 0xFF}, color.RGBA{B: 0xFF, A: 0xFF}}
+				first := filled(image.Rect(0, 0, fw, fh), pal, 1)
+				second := filled(image.Rect(4, 4, 10, 9), pal, 2)
+				third := filled(image.Rect(1, 1, 7, 6), pal, 3)
+				fourth := filled(image.Rect(0, 0, 2, 2), pal, 0)
+				return animation([]*image.Paletted{first, second, third, fourth},
+					[]int{10, 10, 0, 10},
+					[]byte{gif.DisposalNone, gif.DisposalBackground, 0, gif.DisposalNone},
+					pal)
+			},
+		},
+		{
 			Name: "all-frames-identical",
 			Why:  "every frame renders the same; the optimizer must collapse to one frame and sum the delays",
 			GIF: func() *gif.GIF {

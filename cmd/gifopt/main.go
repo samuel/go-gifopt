@@ -17,7 +17,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
-	"samuelks.com/gifopt/internal/giflimit"
+	"samuelks.com/gifopt/internal/gifdecode"
 )
 
 // -O 0 is a CLI-only baseline; 1 to 3 are the library's levels.
@@ -212,11 +212,8 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 		return fmt.Errorf("reading %s: %w", inputPath, err)
 	}
 	originalSize := len(inputData)
-	if err := giflimit.Check(giflimit.Frames(inputData), animCfg.MaxPixels); err != nil {
-		return fmt.Errorf("%s: %w", inputPath, err)
-	}
 
-	g, err := gif.DecodeAll(bytes.NewReader(inputData))
+	g, err := gifdecode.Decode(inputData, animCfg.MaxPixels)
 	if err != nil {
 		return fmt.Errorf("decoding %s: %w", inputPath, err)
 	}
@@ -226,7 +223,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 	// Decode a separate copy, since optimization modifies g in place.
 	var reference *gif.GIF
 	if verify {
-		reference, err = gif.DecodeAll(bytes.NewReader(inputData))
+		reference, err = gifdecode.Decode(inputData, animCfg.MaxPixels)
 		if err != nil {
 			return fmt.Errorf("decoding %s: %w", inputPath, err)
 		}
@@ -329,7 +326,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 	printf("─────────────────────────────────────────\n")
 
 	if verify {
-		out, err := gif.DecodeAll(bytes.NewReader(outBuf.Bytes()))
+		out, err := gifdecode.Decode(outBuf.Bytes(), 0)
 		if err != nil {
 			return fmt.Errorf("verifying: the result did not decode: %w", err)
 		}

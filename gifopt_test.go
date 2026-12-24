@@ -13,6 +13,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giftest"
 )
 
@@ -27,19 +28,15 @@ func TestOptimizeIsLossless(t *testing.T) {
 				if err := gif.EncodeAll(&in, f.GIF()); err != nil {
 					t.Fatal(err)
 				}
-				orig, err := gif.DecodeAll(bytes.NewReader(in.Bytes()))
-				if err != nil {
-					t.Fatal(err)
-				}
 				var out bytes.Buffer
 				if err := gifopt.Optimize(&out, bytes.NewReader(in.Bytes()), &gifopt.Options{Level: level}); err != nil {
 					t.Fatalf("level %d: %v", level, err)
 				}
-				got, err := gif.DecodeAll(&out)
+				got, err := gifdecode.Decode(out.Bytes(), 0)
 				if err != nil {
 					t.Fatalf("level %d: decoding the result: %v", level, err)
 				}
-				if res := gifdiff.Compare(orig, got); res.HasVisualDiff() {
+				if res := gifdiff.Compare(f.GIF(), got); res.HasVisualDiff() {
 					t.Errorf("level %d changed the animation:\n  %s",
 						level, strings.Join(res.VisualMessages(), "\n  "))
 				}

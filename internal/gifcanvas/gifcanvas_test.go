@@ -189,8 +189,11 @@ func TestSizeKeepsLargerHeader(t *testing.T) {
 }
 
 func TestDisposalNormalization(t *testing.T) {
-	g := &gif.GIF{Disposal: []byte{0, gif.DisposalNone, gif.DisposalBackground, gif.DisposalPrevious}}
-	want := []byte{gif.DisposalNone, gif.DisposalNone, gif.DisposalBackground, gif.DisposalPrevious}
+	g := &gif.GIF{Disposal: []byte{0, gif.DisposalNone, gif.DisposalBackground, gif.DisposalPrevious, 4, 5, 7}}
+	want := []byte{
+		gif.DisposalNone, gif.DisposalNone, gif.DisposalBackground, gif.DisposalPrevious,
+		gif.DisposalPrevious, gif.DisposalNone, gif.DisposalNone,
+	}
 	for i, w := range want {
 		if got := Disposal(g, i); got != w {
 			t.Errorf("Disposal(%d): got %d, want %d", i, got, w)

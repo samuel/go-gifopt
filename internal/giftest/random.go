@@ -87,7 +87,7 @@ func Random(data []byte) *gif.GIF {
 			g.Image = append(g.Image, c.frame(w, h, pal))
 		}
 		g.Delay = append(g.Delay, []int{0, 1, 2, 5, 10, 65535}[c.pick(6)])
-		g.Disposal = append(g.Disposal, byte(c.pick(gif.DisposalPrevious+1)))
+		g.Disposal = append(g.Disposal, byte(c.pick(5))) // up to 4, which browsers treat as DisposalPrevious
 	}
 	return g
 }

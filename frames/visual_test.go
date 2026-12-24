@@ -21,6 +21,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giftest"
 )
 
@@ -241,7 +242,7 @@ func TestEncodersAreLossless(t *testing.T) {
 				if err != nil {
 					t.Fatalf("encode: %v", err)
 				}
-				out, err := gif.DecodeAll(bytes.NewReader(data))
+				out, err := gifdecode.Decode(data, 0)
 				if err != nil {
 					t.Fatalf("decode: %v", err)
 				}
@@ -313,7 +314,7 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 		if err != nil {
 			fail("re-encoding the optimized GIF failed: %v", err)
 		} else {
-			out, err := gif.DecodeAll(bytes.NewReader(data))
+			out, err := gifdecode.Decode(data, 0)
 			if err != nil {
 				fail("the optimized GIF did not decode: %v", err)
 			} else {

@@ -14,6 +14,7 @@ import (
 
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giflimit"
 )
 
@@ -116,12 +117,11 @@ func Optimize(w io.Writer, r io.Reader, opts *Options) error {
 	if err != nil {
 		return fmt.Errorf("gifopt: reading: %w", err)
 	}
+	var maxPixels int
 	if opts != nil {
-		if err := giflimit.Check(giflimit.Frames(in), opts.MaxPixels); err != nil {
-			return fmt.Errorf("gifopt: %w", err)
-		}
+		maxPixels = opts.MaxPixels
 	}
-	g, err := gif.DecodeAll(bytes.NewReader(in))
+	g, err := gifdecode.Decode(in, maxPixels)
 	if err != nil {
 		return fmt.Errorf("gifopt: decoding: %w", err)
 	}
@@ -139,6 +139,10 @@ func Optimize(w io.Writer, r io.Reader, opts *Options) error {
 
 // OptimizeGIF is Optimize for a GIF that is already decoded. It rewrites g's frames
 // in place, and writes the result whatever its size.
+//
+// Prefer Optimize for a file. gif.DecodeAll gives a frame that has no graphic control
+// extension the disposal method of the frame before it, which Optimize corrects and
+// OptimizeGIF cannot detect.
 func OptimizeGIF(w io.Writer, g *gif.GIF, opts *Options) error {
 	var o Options
 	if opts != nil {

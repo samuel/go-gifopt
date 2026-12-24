@@ -14,6 +14,7 @@ import (
 	"os"
 
 	"samuelks.com/gifopt/gifdiff"
+	"samuelks.com/gifopt/internal/gifdecode"
 )
 
 func main() {
@@ -70,10 +71,9 @@ func main() {
 }
 
 func loadGIF(path string) (*gif.GIF, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close() //nolint:errcheck // read-only file; close error carries no useful information
-	return gif.DecodeAll(f)
+	return gifdecode.Decode(data, 0)
 }

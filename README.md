@@ -19,6 +19,12 @@ If the result would not be smaller than the input, `Optimize` and the `gifopt` c
 write the input unchanged. `OptimizeGIF` has no original file to fall back to, so it
 always writes its result.
 
+Give `Optimize` the file rather than decoding it yourself when you can. Go's `image/gif`
+misreads a frame that has no graphic control extension: it reports the previous frame's
+disposal method instead of none. `Optimize` and both commands correct this, but
+`OptimizeGIF`, `frames.Optimize` and `gifdiff.Compare` can't tell that a decoded GIF was
+misread, so they work from what `image/gif` reported.
+
 For files from people you don't trust, set `Options.MaxPixels`. A few kilobytes of GIF can
 take gigabytes to decode, and `Optimize` refuses such a file before decoding it. Limit the
 size of the file itself separately, since `Optimize` reads all of it.
@@ -150,7 +156,8 @@ what a GIF looks like:
 - A frame's transparent pixels leave the canvas unchanged. There is no alpha blending;
   each GIF pixel is either transparent or not.
 - `DisposalBackground` clears the frame's rectangle to transparent.
-- `DisposalPrevious` restores the canvas to how it was before the frame was drawn.
+- `DisposalPrevious` restores the canvas to how it was before the frame was drawn. The
+  undefined value 4, which some encoders write for it, does the same, as in browsers.
 - A delay of 0 or 1 is played as 10 hundredths of a second, as browsers do. Identical
   frames are merged only when the merged frame plays for the same time, so frames with
   these delays are kept.

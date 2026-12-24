@@ -16,8 +16,9 @@
 //     to a palette entry with zero alpha, and overwrites it everywhere else. GIF
 //     transparency is binary, so there is no alpha blending.
 //   - DisposalBackground clears the frame's rectangle to transparent.
-//   - DisposalPrevious restores the canvas to its state before the frame.
-//   - DisposalNone and the unspecified value (0) leave the canvas as it is.
+//   - DisposalPrevious restores the canvas to its state before the frame. So does the
+//     undefined value 4, which some encoders write for it.
+//   - DisposalNone and every other value leave the canvas as it is.
 //   - A delay of 0 or 1 is played as BrowserDelay describes.
 package gifcanvas
 
@@ -253,15 +254,21 @@ func (c *Canvas) CountDiff(other *Canvas) int {
 	return count
 }
 
+// disposalPreviousAlt is an undefined value that some encoders write for
+// DisposalPrevious. Browsers treat the two the same.
+const disposalPreviousAlt = 4
+
 // Disposal returns the disposal method that applies to frame i of g, treating a
-// missing Disposal slice and the unspecified value as DisposalNone.
+// missing Disposal slice, the unspecified value and undefined values as DisposalNone.
 func Disposal(g *gif.GIF, i int) byte {
 	if i >= len(g.Disposal) {
 		return gif.DisposalNone
 	}
-	switch d := g.Disposal[i]; d {
-	case gif.DisposalBackground, gif.DisposalPrevious:
-		return d
+	switch g.Disposal[i] {
+	case gif.DisposalBackground:
+		return gif.DisposalBackground
+	case gif.DisposalPrevious, disposalPreviousAlt:
+		return gif.DisposalPrevious
 	default:
 		return gif.DisposalNone
 	}
