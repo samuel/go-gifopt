@@ -13,6 +13,7 @@ import (
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
 	"samuelks.com/gifopt/internal/gifcanvas"
+	"samuelks.com/gifopt/internal/giftest"
 )
 
 var (
@@ -1409,4 +1410,26 @@ func TestSetGlobalPalette(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOptimizeRebuildsFramesMissingAColor(t *testing.T) {
+	// Every frame covers the canvas, and the later ones change two small areas. Their
+	// palettes lack the colors in between, which must not stop them being cropped.
+	for _, f := range giftest.Fixtures() {
+		if f.Name != "color-missing-under-transparent" {
+			continue
+		}
+		g := f.GIF()
+		full := g.Image[0].Rect
+		if err := Optimize(g, Config{}); err != nil {
+			t.Fatal(err)
+		}
+		for i, im := range g.Image[1:] {
+			if im.Rect == full {
+				t.Errorf("frame %d still covers the whole canvas", i+1)
+			}
+		}
+		return
+	}
+	t.Fatal("fixture not found")
 }

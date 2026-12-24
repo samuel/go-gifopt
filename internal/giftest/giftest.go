@@ -353,8 +353,35 @@ func Fixtures() []Fixture {
 			},
 		},
 		{
+			Name: "color-missing-under-transparent",
+			Why:  "too many colors for one palette, and a frame whose palette lacks the colors showing through its transparent pixels",
+			GIF: func() *gif.GIF {
+				const n = 16
+				pal := make(color.Palette, 256)
+				for i := range pal {
+					pal[i] = color.RGBA{R: uint8(i), G: uint8(255 - i), B: 0x80, A: 0xFF}
+				}
+				first := image.NewPaletted(image.Rect(0, 0, n, n), pal)
+				for i := range first.Pix {
+					first.Pix[i] = byte(i)
+				}
+				var ims []*image.Paletted
+				ims = append(ims, first)
+				for f := range 3 {
+					own := color.Palette{color.RGBA{B: uint8(f), A: 0xFF}, color.RGBA{}}
+					im := filled(image.Rect(0, 0, n, n), own, 1)
+					rectIn(im, image.Rect(2+f, 2, 4+f, 4), 0)
+					rectIn(im, image.Rect(9, 10+f, 12, 12+f), 0)
+					ims = append(ims, im)
+				}
+				g := animation(ims, []int{10, 10, 10, 10}, nil, nil)
+				g.Config.Width, g.Config.Height = n, n
+				return g
+			},
+		},
+		{
 			Name: "duplicate-before-transparent",
-			Why:  "a duplicate color ahead of the transparent entry, too many colors for one palette, and a last frame whose palette lacks the color under its transparent pixels",
+			Why:  "a duplicate color ahead of the transparent entry, too many colors for one palette, and a last frame whose palette lacks colors that a DisposalPrevious brings back, so the frames cannot be rebuilt",
 			GIF: func() *gif.GIF {
 				const n = 16
 				red := color.RGBA{R: 0xFF, A: 0xFF}
@@ -377,7 +404,8 @@ func Fixtures() []Fixture {
 				third := filled(image.Rect(0, 0, n, n), color.Palette{green, color.RGBA{}}, 1)
 				third.Pix[0], third.Pix[len(third.Pix)-1] = 0, 0
 
-				g := animation([]*image.Paletted{first, second, third}, []int{10, 10, 10}, nil, nil)
+				g := animation([]*image.Paletted{first, second, third}, []int{10, 10, 10},
+					[]byte{gif.DisposalNone, gif.DisposalPrevious, gif.DisposalNone}, nil)
 				g.Config.Width, g.Config.Height = n, n
 				return g
 			},

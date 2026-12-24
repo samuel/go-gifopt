@@ -16,7 +16,8 @@ import (
 // supplies only its palette and candidate transparency.
 //
 // A frame cannot clear a pixel back to transparent (only a disposal can), and cannot
-// paint a color missing from its palette. When either would be needed, that option is
+// paint a color missing from its palette, though it can leave a pixel that already
+// shows that color alone. When either would be needed, that option is
 // unavailable.
 
 // paletteIndex maps composited canvas colors back to palette indices, the inverse of
@@ -145,8 +146,8 @@ func (r *rectBuilder) rect() image.Rectangle {
 //
 // It returns the frame and its estimated compressed size. A nil frame with ok true
 // means there is nothing to paint. ok is false when the target can't be reached from
-// canvas: a pixel would need erasing, a color is missing from the palette, or the
-// frame fails verification. This check is what keeps Optimize lossless.
+// canvas: a pixel would need erasing, the color of a pixel that has to be painted is
+// missing from the palette, or the frame fails verification. This check is what keeps Optimize lossless.
 func buildDelta(d canvasDiff, target, canvas *gifcanvas.Canvas, orig *image.Paletted, pal *paletteIndex, cfg Config, scratch *gifcanvas.Canvas) (*image.Paletted, int, bool, error) {
 	if !d.erase.Empty() {
 		return nil, 0, false, nil
@@ -173,6 +174,12 @@ func buildDelta(d canvasDiff, target, canvas *gifcanvas.Canvas, orig *image.Pale
 			}
 			idx, ok := pal.index(c)
 			if !ok {
+				// The frame's palette may lack a color an earlier frame drew. If the
+				// canvas already shows it, the pixel can be left alone.
+				if pal.transparent >= 0 && c == canvas.RGBAAt(d.diff.Min.X+x, y) {
+					row[x] = byte(pal.transparent)
+					continue
+				}
 				return nil, 0, false, nil
 			}
 			lastColor, lastIndex, haveLast = c, idx, true
