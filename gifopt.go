@@ -23,7 +23,7 @@ import (
 // What varies is how many candidate block starts the LZW search sweeps per frame, and
 // whether it uses non-greedy matching. Measured over the corpus against
 // LevelThorough: LevelBalanced costs 0.78% for 5x less time, and LevelFast costs 12.7%
-// for 11x less, from 1.7% to 64% per file.
+// for 27x less, from 1.7% to 64% per file.
 type Level int
 
 const (

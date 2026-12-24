@@ -71,13 +71,18 @@ func ValidatePalette(p color.Palette) error {
 func LitWidth(pm *image.Paletted) int {
 	// The palette size is the upper bound.
 	width := bitsFor(len(pm.Palette))
-	if pm.Bounds().Empty() {
+	b := pm.Bounds()
+	if b.Empty() {
 		return max(width, 2)
 	}
-	if used := bitsFor(maxIndex(pm) + 1); used < width {
-		width = used
+	// All the indices combined have the same highest bit as the largest one.
+	var used byte
+	for y := b.Min.Y; y < b.Max.Y && bits.Len8(used) < width; y++ {
+		for _, v := range pm.Pix[pm.PixOffset(b.Min.X, y):][:b.Dx()] {
+			used |= v
+		}
 	}
-	return max(width, 2)
+	return max(min(bits.Len8(used), width), 2)
 }
 
 // Pix returns the frame's pixel indices as one contiguous slice, without the padding a

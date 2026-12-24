@@ -176,9 +176,7 @@ func Optimize(g *gif.GIF, cfg Config) error {
 	g.Disposal = disposal
 
 	if len(g.Image) > 1 {
-		if err := rebuildFrames(g, cfg, colorTransparent); err != nil {
-			return err
-		}
+		rebuildFrames(g, cfg, colorTransparent)
 	}
 
 	// Last, because the steps above change palettes and drop frames.
@@ -189,12 +187,12 @@ func Optimize(g *gif.GIF, cfg Config) error {
 
 // rebuildFrames replaces g's frames with a chain of deltas, or leaves them as they are
 // if the animation cannot be expressed that way. g.Disposal must be normalized.
-func rebuildFrames(g *gif.GIF, cfg Config, colorTransparent color.Color) error {
+func rebuildFrames(g *gif.GIF, cfg Config, colorTransparent color.Color) {
 	// Must run before rendering, since LossyForceTransparentColor rewrites pixel
 	// colors.
 	transparent := chooseTransparentColors(g, cfg, colorTransparent)
 
-	images, outDelays, outDisposal, err := deltaChain(chain{
+	images, outDelays, outDisposal := deltaChain(chain{
 		frames:      g.Image,
 		delays:      g.Delay,
 		disposal:    g.Disposal,
@@ -202,16 +200,12 @@ func rebuildFrames(g *gif.GIF, cfg Config, colorTransparent color.Color) error {
 		bounds:      frameBounds(g),
 		cfg:         cfg,
 	})
-	if err != nil {
-		return err
-	}
 	if images == nil {
 		// Not expressible as deltas. Keep the palette changes and leave the frames
 		// as they are.
-		return nil
+		return
 	}
 	g.Image, g.Delay, g.Disposal = images, outDelays, outDisposal
-	return nil
 }
 
 // unshareImages copies every image that uses the same pixel storage as an earlier one,

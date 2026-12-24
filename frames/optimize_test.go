@@ -7,7 +7,9 @@ import (
 	"image/color"
 	"image/gif"
 	"io"
+	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -317,18 +319,15 @@ func TestPaletteIndex(t *testing.T) {
 	}
 }
 
-func TestBuildDelta(t *testing.T) {
+func TestDeltaBuilder(t *testing.T) {
 	pal := testPalette()
 	const w, h = 4, 2
-	scratch := gifcanvas.New(w, h)
 
 	build := func(t *testing.T, target, canvas *gifcanvas.Canvas, cfg Config) (*image.Paletted, bool) {
 		t.Helper()
 		pi := newPaletteIndex(pal, 3)
-		frame, _, ok, err := buildDelta(diffCanvas(target, canvas), target, canvas, nil, pi, cfg, scratch)
-		if err != nil {
-			t.Fatalf("buildDelta: %v", err)
-		}
+		b := &deltaBuilder{cfg: cfg, scratch: gifcanvas.New(w, h)}
+		frame, _, ok := b.build(diffCanvas(target, canvas), target, canvas, nil, pi, math.MaxInt)
 		return frame, ok
 	}
 
@@ -474,67 +473,42 @@ func TestFillerFrame(t *testing.T) {
 	})
 }
 
-func TestApplyTransparencyRunBased(t *testing.T) {
-	pal := testPalette()
-	const tc = 3 // transparent index
-
-	t.Run("two adjacent runs of different colors become transparent", func(t *testing.T) {
-		// Canvas holds red,red,green,green. The frame repaints exactly that, so
-		// all four pixels are eligible, and they form two runs of different
-		// colors — the heuristic commits them to transparent.
-		canvas := gifcanvas.New(4, 1)
-		canvas.Composite(paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 1, 1))
-		frame := paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 1, 1)
-
-		got := applyTransparencyRunBased(frame, canvas, tc, 0)
-		for x := range 4 {
-			if got.Pix[x] != tc {
-				t.Errorf("pixel %d: got %d, want %d (transparent)", x, got.Pix[x], tc)
+func TestApplyTransparency(t *testing.T) {
+	const (
+		tc = 3 // transparent index
+		e  = matchExact | matchTolerant
+		n  = matchTolerant // does not match exactly
+	)
+	for _, tt := range []struct {
+		name          string
+		pix           []byte
+		matches       []matchFlags
+		dx            int
+		runs, maximal []byte
+	}{
+		{"two runs of different colors", []byte{0, 0, 1, 1}, []matchFlags{e, e, e, e}, 4, []byte{3, 3, 3, 3}, []byte{3, 3, 3, 3}},
+		{"one run stays opaque", []byte{0, 0, 0, 1}, []matchFlags{e, e, e, 0}, 4, []byte{0, 0, 0, 1}, []byte{3, 3, 3, 1}},
+		{"nothing matches", []byte{0, 1, 2, 0}, []matchFlags{0, 0, 0, 0}, 4, []byte{0, 1, 2, 0}, []byte{0, 1, 2, 0}},
+		{"only within the tolerance", []byte{0, 1, 2, 0}, []matchFlags{n, n, n, n}, 4, []byte{0, 1, 2, 0}, []byte{0, 1, 2, 0}},
+		{"a gap ends the group", []byte{0, 1, 2, 0, 0}, []matchFlags{e, e, 0, e, e}, 5, []byte{3, 3, 2, 0, 0}, []byte{3, 3, 2, 3, 3}},
+		{"the end of a row ends the group", []byte{2, 0, 1, 2}, []matchFlags{0, e, e, 0}, 2, []byte{2, 0, 1, 2}, []byte{2, 3, 3, 2}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pix := bytes.Clone(tt.pix)
+			out := make([]byte, len(pix))
+			applyTransparencyRunBased(out, pix, tt.matches, tt.dx, tc, matchExact)
+			if !bytes.Equal(out, tt.runs) {
+				t.Errorf("run based: got %v, want %v", out, tt.runs)
 			}
-		}
-	})
-
-	t.Run("a single eligible run is left opaque", func(t *testing.T) {
-		// Only one run of one color is eligible; making it transparent would
-		// not lengthen any run, so it must be preserved.
-		canvas := gifcanvas.New(4, 1)
-		canvas.Composite(paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 0, 0))
-		// The frame differs at the last pixel, so pixels 0..2 are eligible but
-		// they are all the same color.
-		frame := paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 0, 1)
-
-		got := applyTransparencyRunBased(frame, canvas, tc, 0)
-		for x := range 3 {
-			if got.Pix[x] == tc {
-				t.Errorf("pixel %d became transparent; a single-color run must stay opaque", x)
+			applyTransparencyMaximal(out, pix, tt.matches, tc, matchExact)
+			if !bytes.Equal(out, tt.maximal) {
+				t.Errorf("maximal: got %v, want %v", out, tt.maximal)
 			}
-		}
-	})
-
-	t.Run("ineligible pixels are preserved", func(t *testing.T) {
-		canvas := gifcanvas.New(4, 1) // fully transparent canvas
-		frame := paletted(image.Rect(0, 0, 4, 1), pal, 0, 1, 2, 0)
-
-		got := applyTransparencyRunBased(frame, canvas, tc, 0)
-		for x, want := range []byte{0, 1, 2, 0} {
-			if got.Pix[x] != want {
-				t.Errorf("pixel %d: got %d, want %d", x, got.Pix[x], want)
+			if !bytes.Equal(pix, tt.pix) {
+				t.Errorf("the input was changed to %v", pix)
 			}
-		}
-	})
-
-	t.Run("input is not modified", func(t *testing.T) {
-		canvas := gifcanvas.New(4, 1)
-		canvas.Composite(paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 1, 1))
-		frame := paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 1, 1)
-
-		applyTransparencyRunBased(frame, canvas, tc, 0)
-		for x, want := range []byte{0, 0, 1, 1} {
-			if frame.Pix[x] != want {
-				t.Fatalf("source frame was mutated at pixel %d: got %d, want %d", x, frame.Pix[x], want)
-			}
-		}
-	})
+		})
+	}
 }
 
 func TestClonePalettedImage(t *testing.T) {
@@ -574,54 +548,6 @@ func TestClonePalettedImageSubImage(t *testing.T) {
 				t.Errorf("pixel (%d,%d): got %d, want %d", x, y, got, want)
 			}
 		}
-	}
-}
-
-func TestCompressedImageSize(t *testing.T) {
-	pal := testPalette()
-
-	// A uniform image must compress smaller than a noisy one of the same size.
-	uniform := image.NewPaletted(image.Rect(0, 0, 32, 32), pal)
-	noisy := image.NewPaletted(image.Rect(0, 0, 32, 32), pal)
-	for i := range noisy.Pix {
-		noisy.Pix[i] = byte((i*7 + i/3) % 3)
-	}
-
-	uSize, err := compressedImageSize(uniform)
-	if err != nil {
-		t.Fatalf("uniform: %v", err)
-	}
-	nSize, err := compressedImageSize(noisy)
-	if err != nil {
-		t.Fatalf("noisy: %v", err)
-	}
-	if uSize >= nSize {
-		t.Errorf("uniform image compressed to %d bytes, noisy to %d; expected uniform to be smaller", uSize, nSize)
-	}
-}
-
-func TestCompressedImageSizeIgnoresStridePadding(t *testing.T) {
-	// Two images with the same visible pixels must have the same compressed
-	// size even when one is a sub-image with padding in its Pix slice.
-	pal := testPalette()
-	full := image.NewPaletted(image.Rect(0, 0, 8, 4), pal)
-	for i := range full.Pix {
-		full.Pix[i] = byte(i % 3)
-	}
-	sub := full.SubImage(image.Rect(2, 1, 6, 3)).(*image.Paletted)
-	standalone := clonePalettedImage(sub)
-
-	subSize, err := compressedImageSize(sub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aloneSize, err := compressedImageSize(standalone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if subSize != aloneSize {
-		t.Errorf("sub-image compressed to %d bytes, standalone copy to %d; stride padding must be skipped",
-			subSize, aloneSize)
 	}
 }
 
@@ -1078,30 +1004,34 @@ func TestScalePreservesRendering(t *testing.T) {
 	}
 }
 
-func TestPixMatchesCanvasTolerance(t *testing.T) {
+func TestPaintMatches(t *testing.T) {
 	// Two palette entries four steps apart, plus a transparent one.
-	base := color.RGBA{R: 100, G: 100, B: 100, A: 0xFF}
-	near := color.RGBA{R: 104, G: 100, B: 100, A: 0xFF}
-	pal := color.Palette{base, near, color.RGBA{}}
-
-	canvas := gifcanvas.New(1, 1)
-	canvas.Composite(paletted(image.Rect(0, 0, 1, 1), pal, 0))
-	frame := paletted(image.Rect(0, 0, 1, 1), pal, 1)
-
-	if pixMatchesCanvas(frame, canvas, 0, 0, 0) {
-		t.Error("a difference of 4 must not match exactly")
+	pal := color.Palette{
+		color.RGBA{R: 100, G: 100, B: 100, A: 0xFF},
+		color.RGBA{R: 104, G: 100, B: 100, A: 0xFF},
+		color.RGBA{},
 	}
-	if pixMatchesCanvas(frame, canvas, 0, 0, 3) {
-		t.Error("a difference of 4 must not match within a tolerance of 3")
-	}
-	if !pixMatchesCanvas(frame, canvas, 0, 0, 4) {
-		t.Error("a difference of 4 must match within a tolerance of 4")
-	}
+	r := image.Rect(0, 0, 4, 1)
+	target, canvas := gifcanvas.New(4, 1), gifcanvas.New(4, 1)
+	target.Composite(paletted(r, pal, 1, 1, 1, 2))
+	canvas.Composite(paletted(r, pal, 1, 0, 2, 2)) // the last two are transparent
 
-	// A frame pixel over a transparent canvas is not a match at any tolerance:
-	// leaving it alone would show nothing where something belongs.
-	if pixMatchesCanvas(frame, gifcanvas.New(1, 1), 0, 0, 255) {
-		t.Error("an opaque pixel over a transparent canvas must never match")
+	for _, tc := range []struct {
+		tol  int
+		want matchFlags // of the pixel four steps off
+	}{{0, 0}, {3, 0}, {4, matchTolerant}, {255, matchTolerant}} {
+		b := &deltaBuilder{cfg: Config{LossyTransparencyTolerance: tc.tol}}
+		if !b.paint(r, target, canvas, newPaletteIndex(pal, 2)) {
+			t.Fatal("cannot be painted")
+		}
+		// An opaque pixel over a transparent canvas is not a match at any tolerance:
+		// leaving it alone would show nothing where something belongs.
+		if want := []matchFlags{matchExact | matchTolerant, tc.want, 0, 0}; !slices.Equal(b.matches, want) {
+			t.Errorf("tolerance %d: got %v, want %v", tc.tol, b.matches, want)
+		}
+		if want := []byte{1, 1, 1, 2}; !bytes.Equal(b.painted, want) {
+			t.Errorf("tolerance %d: painted %v, want %v", tc.tol, b.painted, want)
+		}
 	}
 }
 

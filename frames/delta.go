@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/gif"
 	"math"
+	"slices"
 
 	"samuelks.com/gifopt/internal/gifcanvas"
 )
@@ -24,10 +25,27 @@ import (
 // gifcanvas.Composite.
 type paletteIndex struct {
 	palette color.Palette
-	byColor map[color.RGBA]byte
+	// colors is a hash table with at least four slots per palette entry, probed
+	// linearly. A slot is empty if its color has no alpha.
+	colors [1 << paletteIndexBits]struct {
+		color color.RGBA
+		index byte
+	}
 	// transparent is the palette entry to use for a pixel that must leave the
 	// canvas untouched, or -1 when the palette has no transparent entry.
 	transparent int
+}
+
+const paletteIndexBits = 10
+
+// slot returns the slot holding c, or the empty one where it belongs. c must have alpha.
+func (p *paletteIndex) slot(c color.RGBA) int {
+	key := uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | uint32(c.A)<<24
+	i := key * 0x9E3779B1 >> (32 - paletteIndexBits)
+	for p.colors[i].color.A != 0 && p.colors[i].color != c {
+		i = (i + 1) % uint32(len(p.colors))
+	}
+	return int(i)
 }
 
 // newPaletteIndex builds the reverse lookup for pal. transparent is this frame's
@@ -35,7 +53,6 @@ type paletteIndex struct {
 func newPaletteIndex(pal color.Palette, transparent int) *paletteIndex {
 	p := &paletteIndex{
 		palette:     pal,
-		byColor:     make(map[color.RGBA]byte, len(pal)),
 		transparent: transparent,
 	}
 	for i, c := range pal {
@@ -46,14 +63,14 @@ func newPaletteIndex(pal color.Palette, transparent int) *paletteIndex {
 			continue
 		}
 		cr, cg, cb, ca := c.RGBA()
-		if ca == 0 {
+		key := color.RGBA{R: uint8(cr >> 8), G: uint8(cg >> 8), B: uint8(cb >> 8), A: uint8(ca >> 8)}
+		if key.A == 0 {
 			continue
 		}
-		key := color.RGBA{R: uint8(cr >> 8), G: uint8(cg >> 8), B: uint8(cb >> 8), A: uint8(ca >> 8)}
 		// Keep the lowest index for a color: a smaller maximum pixel index lets
 		// the encoder choose a smaller LZW literal width.
-		if _, ok := p.byColor[key]; !ok {
-			p.byColor[key] = byte(i)
+		if s := &p.colors[p.slot(key)]; s.color.A == 0 {
+			s.color, s.index = key, byte(i)
 		}
 	}
 	return p
@@ -68,8 +85,8 @@ func (p *paletteIndex) index(c color.RGBA) (byte, bool) {
 		}
 		return byte(p.transparent), true
 	}
-	i, ok := p.byColor[c]
-	return i, ok
+	s := &p.colors[p.slot(c)]
+	return s.index, s.color.A != 0
 }
 
 // canvasDiff describes how a target canvas differs from the canvas a viewer is
@@ -138,163 +155,245 @@ func (r *rectBuilder) rect() image.Rectangle {
 	return image.Rect(r.minX, r.minY, r.maxX, r.maxY)
 }
 
-// buildDelta builds the frame that turns canvas into target when composited over it:
+// matchFlags says whether a pixel of a delta frame could be left transparent because the
+// canvas already shows its color. Pixels that are already transparent have no flags.
+type matchFlags uint8
+
+const (
+	matchExact    matchFlags = 1 << iota // the canvas shows exactly the pixel's color
+	matchTolerant                        // it does within Config.LossyTransparencyTolerance
+)
+
+// deltaBuilder builds delta frames, reusing its buffers from one to the next.
+type deltaBuilder struct {
+	cfg Config
+	// scratch is what a viewer sees after the last frame that build returned.
+	scratch *gifcanvas.Canvas
+	sizer   lzwSizer
+
+	// Pixels of the frame being built, row by row without padding: painted in full, the
+	// flags for each, the best candidate so far, and the one being tried.
+	painted, best, trial []byte
+	matches              []matchFlags
+}
+
+// candidate is one way of choosing which matching pixels of a frame to leave
+// transparent.
+type candidate struct {
+	method transparencyMethod
+	match  matchFlags
+}
+
+type transparencyMethod int
+
+const (
+	paintAll     transparencyMethod = iota // leave no pixel transparent
+	keepInput                              // keepFrameTransparency
+	allMatching                            // applyTransparencyMaximal
+	matchingRuns                           // applyTransparencyRunBased
+)
+
+// A tie between candidates goes to the first one here. The exact ones come first, which
+// keeps the tolerance from producing a larger file than leaving it off.
+var candidates = []candidate{
+	{paintAll, matchExact},
+	{keepInput, matchExact},
+	{allMatching, matchExact},
+	{matchingRuns, matchExact},
+	{keepInput, matchTolerant},
+	{allMatching, matchTolerant},
+	{matchingRuns, matchTolerant},
+}
+
+// build returns the frame that turns canvas into target when composited over it:
 // the difference rectangle painted with the target's colors, with unchanged pixels
 // made transparent where that compresses better. d must be diffCanvas(target, canvas).
 // orig is the input frame at this position, used only as a source of candidate
-// transparency, and may be nil. scratch is used to verify the result.
+// transparency, and may be nil.
 //
-// It returns the frame and its estimated compressed size. A nil frame with ok true
-// means there is nothing to paint. ok is false when the target can't be reached from
-// canvas: a pixel would need erasing, the color of a pixel that has to be painted is
-// missing from the palette, or the frame fails verification. This check is what keeps Optimize lossless.
-func buildDelta(d canvasDiff, target, canvas *gifcanvas.Canvas, orig *image.Paletted, pal *paletteIndex, cfg Config, scratch *gifcanvas.Canvas) (*image.Paletted, int, bool, error) {
+// It also returns the frame's estimated compressed size, which must be less than limit.
+// A nil frame with ok true means there is nothing to paint. ok is false when there is no
+// such frame: a pixel would need erasing, the color of a pixel that has to be painted is
+// missing from the palette, every candidate is too large, or the frame fails
+// verification. This check is what keeps Optimize lossless.
+func (b *deltaBuilder) build(d canvasDiff, target, canvas *gifcanvas.Canvas, orig *image.Paletted, pal *paletteIndex, limit int) (_ *image.Paletted, size int, ok bool) {
 	if !d.erase.Empty() {
-		return nil, 0, false, nil
+		return nil, 0, false
 	}
 	if d.diff.Empty() {
-		return nil, 0, true, nil
+		return nil, 0, true
+	}
+	if !b.paint(d.diff, target, canvas, pal) {
+		return nil, 0, false
 	}
 
-	// Paint the difference rectangle with the target's colors. Runs of one color are
-	// common, so caching the last lookup avoids most map lookups.
-	painted := image.NewPaletted(d.diff, pal.palette)
-	var (
-		lastColor color.RGBA
-		lastIndex byte
-		haveLast  bool
-	)
-	for y := d.diff.Min.Y; y < d.diff.Max.Y; y++ {
-		row := painted.Pix[painted.PixOffset(d.diff.Min.X, y):][:d.diff.Dx()]
-		for x := range row {
-			c := target.RGBAAt(d.diff.Min.X+x, y)
-			if haveLast && c == lastColor {
-				row[x] = lastIndex
-				continue
-			}
-			idx, ok := pal.index(c)
-			if !ok {
-				// The frame's palette may lack a color an earlier frame drew. If the
-				// canvas already shows it, the pixel can be left alone.
-				if pal.transparent >= 0 && c == canvas.RGBAAt(d.diff.Min.X+x, y) {
-					row[x] = byte(pal.transparent)
-					continue
-				}
-				return nil, 0, false, nil
-			}
-			lastColor, lastIndex, haveLast = c, idx, true
-			row[x] = idx
-		}
+	tol := b.cfg.LossyTransparencyTolerance
+	bestLimit := limit
+	if tol > 0 {
+		// The best candidate can still shrink, when it is trimmed below.
+		bestLimit = math.MaxInt
 	}
-
-	// Pixels that already match the canvas can be left transparent. Build a candidate
-	// for each way of choosing them and keep whichever compresses smallest.
-	tol := cfg.LossyTransparencyTolerance
-	candidates := []*image.Paletted{painted}
-	if !cfg.DisableTransparencyBetweenFrames && pal.transparent >= 0 {
-		tc := byte(pal.transparent)
-		// With a tolerance, each candidate is built both exact and tolerant. The exact
-		// ones come first so a tie keeps the exact frame, which keeps the tolerance
-		// from producing a larger file than leaving it off.
-		tolerances := []int{0}
-		if tol > 0 {
-			tolerances = append(tolerances, tol)
-		}
-		for _, t := range tolerances {
-			if !cfg.DisableFrameCompressibilityCheck {
-				// Only useful when candidate sizes are compared.
-				if c := keepFrameTransparency(painted, orig, target, canvas, tc, t); c != nil {
-					candidates = append(candidates, c)
-				}
-				candidates = append(candidates, applyTransparencyMaximal(painted, canvas, tc, t))
-			}
-			candidates = append(candidates, applyTransparencyRunBased(painted, canvas, tc, t))
-		}
+	size, ok = b.chooseBest(d.diff, orig, pal, bestLimit)
+	if !ok {
+		return nil, 0, false
 	}
-
-	// With the size check disabled, use the run-based candidate, the last one built.
-	result := candidates[len(candidates)-1]
-	size := -1
-	if len(candidates) > 1 && !cfg.DisableFrameCompressibilityCheck {
-		for _, c := range candidates {
-			sz, err := compressedImageSize(c)
-			if err != nil {
-				return nil, 0, false, err
-			}
-			if size < 0 || sz < size {
-				size, result = sz, c
-			}
-		}
-	}
+	result := image.NewPaletted(d.diff, pal.palette)
+	copy(result.Pix, b.best)
 
 	// Without a tolerance no trim is needed: every edge of d.diff holds a differing
 	// pixel, and those are always painted. A tolerance can leave an edge pixel
 	// transparent, so the rectangle has to be re-tightened.
 	if tol > 0 {
 		r := minOpaqueRect(result)
-		switch {
-		case r.Empty():
+		if r.Empty() {
 			// Every pixel was within tolerance. The caller emits a filler frame.
-			return nil, 0, true, nil
-		case r != result.Rect:
+			return nil, 0, true
+		}
+		if r != result.Rect {
 			result = result.SubImage(r).(*image.Paletted) //nolint:forcetypeassert // SubImage of a *image.Paletted is always one
-			// The size measured above was for the untrimmed candidate.
-			size = -1
+			size, _ = b.sizer.imageSize(result, math.MaxInt)
+		}
+		if size >= limit {
+			return nil, 0, false
 		}
 	}
 
 	// Verify the frame reproduces the target, within the tolerance if there is one.
-	scratch.CopyFrom(canvas)
-	scratch.Composite(result)
-	if !scratch.EqualWithin(target, tol) {
-		return nil, 0, false, nil
+	b.scratch.CopyFrom(canvas)
+	b.scratch.Composite(result)
+	if !b.scratch.EqualWithin(target, tol) {
+		return nil, 0, false
 	}
-
-	if size < 0 {
-		// The chosen candidate was not measured above.
-		var err error
-		if size, err = compressedImageSize(result); err != nil {
-			return nil, 0, false, err
-		}
-	}
-	return result, size, true, nil
+	return result, size, true
 }
 
-// keepFrameTransparency returns a copy of painted that is transparent wherever orig
-// is transparent and the canvas already matches the target. It returns nil when there
-// is no such pixel.
+// paint fills b.painted with the target's colors in r, and b.matches to go with it. It
+// returns false if the palette lacks a color that has to be painted.
+func (b *deltaBuilder) paint(r image.Rectangle, target, canvas *gifcanvas.Canvas, pal *paletteIndex) bool {
+	dx, n := r.Dx(), r.Dx()*r.Dy()
+	b.painted = slices.Grow(b.painted[:0], n)[:n]
+	b.best = slices.Grow(b.best[:0], n)[:n]
+	b.trial = slices.Grow(b.trial[:0], n)[:n]
+	b.matches = slices.Grow(b.matches[:0], n)[:n]
+	tol := b.cfg.LossyTransparencyTolerance
+
+	// Runs of one color are common, so caching the last lookup avoids most map lookups.
+	var (
+		lastColor color.RGBA
+		lastIndex byte
+		haveLast  bool
+	)
+	for y := range r.Dy() {
+		tpix := target.Pix[target.PixOffset(r.Min.X, r.Min.Y+y):][:dx*4]
+		cpix := canvas.Pix[canvas.PixOffset(r.Min.X, r.Min.Y+y):][:dx*4]
+		row := b.painted[y*dx:][:dx]
+		matches := b.matches[y*dx:][:dx]
+		for x := range row {
+			t, c := tpix[x*4:][:4], cpix[x*4:][:4]
+			want := color.RGBA{R: t[0], G: t[1], B: t[2], A: t[3]}
+			have := color.RGBA{R: c[0], G: c[1], B: c[2], A: c[3]}
+
+			var match matchFlags
+			switch {
+			case want.A == 0:
+			case want == have:
+				match = matchExact | matchTolerant
+			case gifcanvas.ColorsWithin(want, have, tol):
+				match = matchTolerant
+			}
+			if !haveLast || want != lastColor {
+				idx, ok := pal.index(want)
+				if !ok {
+					// The frame's palette may lack a color an earlier frame drew. If the
+					// canvas already shows it, the pixel can be left alone.
+					if pal.transparent >= 0 && want == have {
+						row[x], matches[x] = byte(pal.transparent), 0
+						continue
+					}
+					return false
+				}
+				lastColor, lastIndex, haveLast = want, idx, true
+			}
+			row[x], matches[x] = lastIndex, match
+		}
+	}
+	return true
+}
+
+// chooseBest leaves the candidate that compresses smallest in b.best and returns its
+// size, or false if none is smaller than limit.
+func (b *deltaBuilder) chooseBest(r image.Rectangle, orig *image.Paletted, pal *paletteIndex, limit int) (size int, ok bool) {
+	available := candidates
+	switch {
+	case b.cfg.DisableTransparencyBetweenFrames || pal.transparent < 0:
+		available = candidates[:1]
+	case b.cfg.LossyTransparencyTolerance <= 0:
+		available = candidates[:4]
+	}
+	if b.cfg.DisableFrameCompressibilityCheck {
+		available = available[len(available)-1:]
+	}
+
+	bestIndex := -1
+	// From last to first, because the last are the most likely to win, and a large
+	// candidate is abandoned sooner when there is a small one to compare it to.
+	for i, c := range slices.Backward(available) {
+		switch c.method {
+		case paintAll:
+			copy(b.trial, b.painted)
+		case keepInput:
+			if !b.keepFrameTransparency(r, orig, byte(pal.transparent), c.match) {
+				continue
+			}
+		case allMatching:
+			applyTransparencyMaximal(b.trial, b.painted, b.matches, byte(pal.transparent), c.match)
+		case matchingRuns:
+			applyTransparencyRunBased(b.trial, b.painted, b.matches, r.Dx(), byte(pal.transparent), c.match)
+		}
+		if bestIndex >= 0 {
+			limit = size + 1 // an equal size wins, since this one comes first
+		}
+		im := &image.Paletted{Pix: b.trial, Stride: r.Dx(), Rect: r, Palette: pal.palette}
+		if n, ok := b.sizer.imageSize(im, limit); ok {
+			size, bestIndex = n, i
+			b.best, b.trial = b.trial, b.best
+		}
+	}
+	return size, bestIndex >= 0
+}
+
+// keepFrameTransparency sets b.trial to b.painted, made transparent wherever orig is and
+// the pixel matches. It returns false when there is no such pixel.
 //
 // The input's transparency often comes from an encoder that already optimized the
 // frame, and tends to beat the heuristics.
-//
-// tol is Config.LossyTransparencyTolerance.
-func keepFrameTransparency(painted, orig *image.Paletted, target, canvas *gifcanvas.Canvas, tc byte, tol int) *image.Paletted {
+func (b *deltaBuilder) keepFrameTransparency(r image.Rectangle, orig *image.Paletted, tc byte, match matchFlags) bool {
 	if orig == nil {
-		return nil
+		return false
 	}
-	r := painted.Rect.Intersect(orig.Rect)
-	if r.Empty() {
-		return nil
+	common := r.Intersect(orig.Rect)
+	if common.Empty() {
+		return false
+	}
+	var transparent [256]bool
+	for i, c := range orig.Palette {
+		transparent[i] = isColorTransparent(c)
 	}
 
-	var out *image.Paletted
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			idx := int(orig.Pix[orig.PixOffset(x, y)])
-			if idx >= len(orig.Palette) || !isColorTransparent(orig.Palette[idx]) {
-				continue
+	copy(b.trial, b.painted)
+	found := false
+	for y := common.Min.Y; y < common.Max.Y; y++ {
+		in := orig.Pix[orig.PixOffset(common.Min.X, y):][:common.Dx()]
+		off := (y-r.Min.Y)*r.Dx() + common.Min.X - r.Min.X
+		out, matches := b.trial[off:][:len(in)], b.matches[off:][:len(in)]
+		for x, idx := range in {
+			if transparent[idx] && matches[x]&match != 0 {
+				out[x] = tc
+				found = true
 			}
-			// Only safe where the canvas already agrees with the target.
-			if !gifcanvas.ColorsWithin(target.RGBAAt(x, y), canvas.RGBAAt(x, y), tol) {
-				continue
-			}
-			if out == nil {
-				out = clonePalettedImage(painted)
-			}
-			out.Pix[out.PixOffset(x, y)] = tc
 		}
 	}
-	return out
+	return found
 }
 
 // expandFrame grows frame's rectangle to cover need, filling the added pixels so
@@ -412,10 +511,10 @@ type chain struct {
 // the previous one, choosing a disposal method per frame.
 //
 // A nil images result means the animation cannot be expressed this way (see
-// buildDelta) and the caller must leave the frames unchanged.
+// deltaBuilder.build) and the caller must leave the frames unchanged.
 //
 // It allocates at most five canvases regardless of frame count, or six with a tolerance.
-func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
+func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byte) {
 	// target is what a viewer must see while the current input frame is displayed,
 	// following the input's disposal methods.
 	target := gifcanvas.NewRect(c.bounds)
@@ -424,9 +523,8 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	var saved *gifcanvas.Canvas
 	// canvas is what the frames emitted so far actually render.
 	canvas := gifcanvas.NewRect(c.bounds)
-	// verify holds a candidate composited over canvas; trial holds canvas with the
-	// previous frame cleared. Both are reused across frames.
-	verify := gifcanvas.NewRect(c.bounds)
+	builder := &deltaBuilder{cfg: c.cfg, scratch: gifcanvas.NewRect(c.bounds)}
+	// trial holds canvas with the previous frame cleared.
 	trial := gifcanvas.NewRect(c.bounds)
 	// shown is the target of the previous input frame. With a tolerance, canvas can
 	// differ from it, so an unchanged frame has to be recognized by comparing targets.
@@ -474,7 +572,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 				// that frame left on the canvas, or a transparent one.
 				filler, ok := fillerFrame(canvas, canvas, pals[last])
 				if !ok {
-					return nil, nil, nil, nil
+					return nil, nil, nil
 				}
 				images = append(images, filler)
 				delays = append(delays, c.delays[i])
@@ -495,12 +593,12 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 		if !d.erase.Empty() {
 			if len(images) == 0 {
 				// Unreachable: the canvas starts fully transparent.
-				return nil, nil, nil, nil
+				return nil, nil, nil
 			}
 			last := len(images) - 1
 			grown, ok := expandFrame(images[last], d.erase, canvas, pals[last])
 			if !ok {
-				return nil, nil, nil, nil
+				return nil, nil, nil
 			}
 			images[last] = grown
 			disposal[last] = gif.DisposalBackground
@@ -509,33 +607,27 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			d = diffCanvas(target, canvas)
 		}
 
-		out, size, ok, err := buildDelta(d, target, canvas, frame, pal, c.cfg, verify)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+		out, size, ok := builder.build(d, target, canvas, frame, pal, math.MaxInt)
 		if !ok {
-			return nil, nil, nil, nil
+			return nil, nil, nil
 		}
 
 		// A tolerant frame can paint only pixels that already matched. It has to show
-		// something new, so use a filler instead. verify holds the frame's result.
-		if shown != nil && out != nil && !forcedClear && verify.Equal(canvas) {
+		// something new, so use a filler instead.
+		if shown != nil && out != nil && !forcedClear && builder.scratch.Equal(canvas) {
 			out = nil
 		}
 
 		// Also try clearing the previous frame and keep whichever compresses
-		// smaller. buildDelta verifies the alternative too, so a clear that loses
+		// smaller. The builder verifies the alternative too, so a clear that loses
 		// content is rejected.
 		clearPrev := false
 		if out != nil && !forcedClear && !c.cfg.DisableDisposalSelection && len(images) > 0 {
 			trial.CopyFrom(canvas)
 			trial.ClearRect(images[len(images)-1].Rect)
 			altD := diffCanvas(target, trial)
-			alt, altSize, altOK, err := buildDelta(altD, target, trial, frame, pal, c.cfg, verify)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			if altOK && alt != nil && altSize < size && (shown == nil || !verify.Equal(canvas)) {
+			alt, _, altOK := builder.build(altD, target, trial, frame, pal, size)
+			if altOK && alt != nil && (shown == nil || !builder.scratch.Equal(canvas)) {
 				out, clearPrev = alt, true
 			}
 		}
@@ -550,7 +642,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			// a pending clear. This also happens when every pixel is within the
 			// tolerance.
 			if out, ok = fillerFrame(target, canvas, pal); !ok {
-				return nil, nil, nil, nil
+				return nil, nil, nil
 			}
 		}
 
@@ -566,9 +658,9 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	if len(images) == 0 {
 		// Unreachable: a redundant frame is only dropped when an earlier one was
 		// emitted, and the first frame falls back to a filler.
-		return nil, nil, nil, nil
+		return nil, nil, nil
 	}
-	return images, delays, disposal, nil
+	return images, delays, disposal
 }
 
 // advanceTarget applies an input frame's disposal method to target, readying it for

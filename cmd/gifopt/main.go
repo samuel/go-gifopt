@@ -111,7 +111,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	level := flags.Int("O", levelDefault,
 		"optimization level: 0=re-encode only, 1=fast, 2=balanced, 3=thorough. "+
 			"Compared to level 3, output is typically about 0.8% larger at level 2 (5x faster), "+
-			"13% larger at level 1 (11x faster) and 52% larger at level 0. "+
+			"13% larger at level 1 (27x faster) and 52% larger at level 0. "+
 			"Flags set explicitly override the level")
 
 	// Frame optimization flags

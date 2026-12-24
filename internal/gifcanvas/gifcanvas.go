@@ -23,6 +23,7 @@
 package gifcanvas
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/gif"
@@ -148,10 +149,8 @@ func (c *Canvas) Equal(other *Canvas) bool {
 	for y := c.Rect.Min.Y; y < c.Rect.Max.Y; y++ {
 		a := c.Pix[c.PixOffset(c.Rect.Min.X, y):][:w]
 		b := other.Pix[other.PixOffset(other.Rect.Min.X, y):][:w]
-		for i := range a {
-			if a[i] != b[i] {
-				return false
-			}
+		if !bytes.Equal(a, b) {
+			return false
 		}
 	}
 	return true

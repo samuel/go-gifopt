@@ -2,109 +2,51 @@ package frames
 
 import (
 	"bytes"
-	"compress/lzw"
 	"image"
 	"image/color"
-
-	"samuelks.com/gifopt/internal/gifcanvas"
-	"samuelks.com/gifopt/internal/gifpix"
 )
 
-// pixMatchesCanvas reports whether the frame pixel at (x,y) could be left transparent
-// without changing the canvas. Transparent frame pixels always match.
-//
-// tol is Config.LossyTransparencyTolerance, the largest per-channel difference that
-// still counts as a match. Both transparency heuristics go through here, so this is
-// the only place the tolerance applies.
-func pixMatchesCanvas(frame *image.Paletted, canvas *gifcanvas.Canvas, x, y, tol int) bool {
-	idx := frame.Pix[frame.PixOffset(x, y)]
-	fc := frame.Palette[idx]
-	if isColorTransparent(fc) {
-		return true
-	}
-	fr, fg, fb, fa := fc.RGBA()
-	pix := color.RGBA{R: uint8(fr >> 8), G: uint8(fg >> 8), B: uint8(fb >> 8), A: uint8(fa >> 8)}
-	return gifcanvas.ColorsWithin(pix, canvas.RGBAAt(x, y), tol)
-}
-
-// applyTransparencyRunBased returns a copy of the frame with the run-based
-// transparency heuristic applied: matching pixels are only made transparent when they
-// form a group spanning two or more consecutive runs of different colors. Single-color
-// runs are left opaque to avoid breaking surrounding LZW runs.
-func applyTransparencyRunBased(frame *image.Paletted, canvas *gifcanvas.Canvas, tc byte, tol int) *image.Paletted {
-	out := clonePalettedImage(frame)
-	dx := frame.Rect.Dx()
-	if dx == 0 {
-		return out
-	}
-	for y := frame.Rect.Min.Y; y < frame.Rect.Max.Y; y++ {
-		// nsame: 0 = outside an eligible segment, 1 = in the first eligible run and
-		// not yet committed, >=2 = committed to transparent.
-		nsame := 0
-		beginSame := frame.Rect.Min.X // start of the current tentative run
-		var lastOut byte              // last written output pixel
-
-		for x := frame.Rect.Min.X; x < frame.Rect.Max.X; x++ {
-			srcOff := frame.PixOffset(x, y)
-			dstOff := out.PixOffset(x, y)
-			cur := frame.Pix[srcOff]
-			fc := frame.Palette[cur]
-			eligible := !isColorTransparent(fc) && pixMatchesCanvas(frame, canvas, x, y, tol)
-
+// applyTransparencyRunBased sets out to pix, rows of dx palette indices, with the
+// run-based transparency heuristic applied: matching pixels are only given the index tc
+// when they form a group spanning two or more consecutive runs of different colors.
+// Single-color runs are left opaque to avoid breaking surrounding LZW runs.
+func applyTransparencyRunBased(out, pix []byte, matches []matchFlags, dx int, tc byte, match matchFlags) {
+	copy(out, pix)
+	for start := 0; start < len(pix); start += dx {
+		row, outRow, matchRow := pix[start:][:dx], out[start:][:dx], matches[start:][:dx]
+		// begin is the start of the current group of matching pixels, or -1 outside one.
+		// committed is whether it spans two runs and so is being made transparent.
+		begin, committed := -1, false
+		for x, cur := range row {
 			switch {
-			case !eligible:
-				nsame = 0
-				out.Pix[dstOff] = cur
-				lastOut = cur
-			case nsame == 0:
-				nsame = 1
-				beginSame = x
-				out.Pix[dstOff] = cur
-				lastOut = cur
-			case nsame == 1:
-				if !colorEqual(frame.Palette[cur], frame.Palette[lastOut]) {
-					// Second eligible run of a different color: commit, and make the
-					// first run transparent retroactively.
-					for rx := beginSame; rx < x; rx++ {
-						out.Pix[out.PixOffset(rx, y)] = tc
-					}
-					nsame = 2
-					out.Pix[dstOff] = tc
-					lastOut = tc
-				} else {
-					// Same color, so extend the tentative run.
-					out.Pix[dstOff] = cur
-					lastOut = cur
+			case matchRow[x]&match == 0:
+				begin, committed = -1, false
+			case committed:
+				outRow[x] = tc
+			case begin < 0:
+				begin = x
+			case cur != row[x-1]:
+				for i := begin; i <= x; i++ {
+					outRow[i] = tc
 				}
-			default: // nsame >= 2, committed
-				out.Pix[dstOff] = tc
-				lastOut = tc
+				committed = true
 			}
 		}
 	}
-	return out
 }
 
-// applyTransparencyMaximal returns a copy of the frame with every pixel that matches
-// the canvas made transparent, including the single-color runs
-// applyTransparencyRunBased leaves opaque.
+// applyTransparencyMaximal sets out to pix with every matching pixel given the index tc,
+// including the single-color runs applyTransparencyRunBased leaves opaque.
 //
 // This is gifsicle's t2_data variant. Which of the two wins depends on the image, so
 // both are built and the smaller one kept.
-func applyTransparencyMaximal(frame *image.Paletted, canvas *gifcanvas.Canvas, tc byte, tol int) *image.Paletted {
-	out := clonePalettedImage(frame)
-	for y := frame.Rect.Min.Y; y < frame.Rect.Max.Y; y++ {
-		for x := frame.Rect.Min.X; x < frame.Rect.Max.X; x++ {
-			cur := frame.Pix[frame.PixOffset(x, y)]
-			if isColorTransparent(frame.Palette[cur]) {
-				continue
-			}
-			if pixMatchesCanvas(frame, canvas, x, y, tol) {
-				out.Pix[out.PixOffset(x, y)] = tc
-			}
+func applyTransparencyMaximal(out, pix []byte, matches []matchFlags, tc byte, match matchFlags) {
+	for i, cur := range pix {
+		if matches[i]&match != 0 {
+			cur = tc
 		}
+		out[i] = cur
 	}
-	return out
 }
 
 // isColorTransparent reports whether the color's alpha is zero.
@@ -274,24 +216,6 @@ func palettedImageEqual(im1, im2 *image.Paletted) bool {
 		}
 	}
 	return true
-}
-
-// compressedImageSize returns the size of the image's pixels compressed with LZW.
-//
-// The literal width and pixel data come from internal/gifpix, matching gifenc. It is
-// still an estimate (compress/lzw is plain greedy, and sub-block length bytes aren't
-// counted), but it is consistent across candidates.
-func compressedImageSize(im *image.Paletted) (int, error) {
-	cw := &countWriter{}
-	w := lzw.NewWriter(cw, lzw.LSB, gifpix.LitWidth(im))
-	if _, err := w.Write(gifpix.Pix(im)); err != nil {
-		_ = w.Close()
-		return 0, err
-	}
-	if err := w.Close(); err != nil {
-		return 0, err
-	}
-	return cw.count, nil
 }
 
 // clonePalettedImage returns a copy of im with the same bounds.
