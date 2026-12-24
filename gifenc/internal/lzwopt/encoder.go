@@ -96,8 +96,7 @@ type lzwEncoder struct {
 //
 // Every step of a trie walk is a dependent load into dict, so its footprint in cache
 // is what encoding costs; 16-bit entries halve it. It is pooled because it is over
-// 2 MB,
-// and a fresh one would otherwise be allocated per frame per worker. A buffer is
+// 2 MB, and a fresh one would otherwise be allocated per frame per worker. A buffer is
 // always empty while in the pool.
 type dictBuffer struct {
 	dict        [dictEntries]uint16

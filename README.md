@@ -58,9 +58,12 @@ err = gifenc.EncodeAll(output, g, nil)  // like gif.EncodeAll; nil uses the defa
 Or from the command line:
 
 ```
-go run ./cmd/gifopt -verify animation.gif     # writes animation_opt.gif
-go run ./cmd/gifopt -O 3 animation.gif        # slower, about 1% smaller
-go run ./cmd/gifdiff a.gif b.gif               # do these two render the same?
+go install samuelks.com/gifopt/cmd/gifopt@latest
+go install samuelks.com/gifopt/cmd/gifdiff@latest
+
+gifopt -verify animation.gif     # writes animation_opt.gif
+gifopt -O 3 animation.gif        # slower, about 1% smaller
+gifdiff a.gif b.gif              # do these two render the same?
 ```
 
 The lossless guarantee
@@ -79,8 +82,9 @@ The guarantee is checked, not assumed, in two places:
 - **In the tests.** `frames/visual_test.go` optimizes every test fixture and every GIF
   in `frames/testdata/` under six configurations. Each result is encoded, decoded, and
   compared to the input by what it renders. `frames/fuzz_test.go` does the same with
-  thousands of random GIFs, and can search for more as a Go fuzz target. Both encoders are also tested on their own, so
-  a failure points to either the optimizer or the encoder.
+  thousands of random GIFs, and can search for more as a Go fuzz target. Both encoders
+  are also tested on their own, so a failure points to either the optimizer or the
+  encoder.
 
 Two settings can change pixels. Both are off by default, and both have "Lossy" in
 their names:
