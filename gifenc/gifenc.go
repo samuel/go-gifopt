@@ -60,6 +60,7 @@ const (
 	sExtension  = 0x21
 	sImageDesc  = 0x2C
 	sTrailer    = 0x3B
+	maxDisposal = 7 // the disposal method is a 3-bit field
 )
 
 func log2(x int) int {
@@ -185,29 +186,45 @@ type preparedFrame struct {
 	litWidth int
 }
 
-// validateImageBlock reports whether pm can be encoded as a frame of g. It is cheap,
-// so EncodeAll runs it on every frame before writing anything.
-func validateImageBlock(pm *image.Paletted, g *gif.GIF) error {
-	if len(pm.Palette) == 0 {
-		return errors.New("gifenc: cannot encode image block with empty palette")
+// validate reports whether g can be encoded. Its config must be filled in.
+func validate(g *gif.GIF) error {
+	if w, h := g.Config.Width, g.Config.Height; w < 0 || w > math.MaxUint16 || h < 0 || h > math.MaxUint16 {
+		return fmt.Errorf("gifenc: screen size %dx%d is out of range [0,%d]", w, h, math.MaxUint16)
 	}
-	b := pm.Bounds()
-	if b.Min.X < 0 || b.Max.X >= 1<<16 || b.Min.Y < 0 || b.Max.Y >= 1<<16 {
-		return errors.New("gifenc: image block is too large to encode")
+	if g.LoopCount > math.MaxUint16 {
+		return fmt.Errorf("gifenc: loop count %d is over %d", g.LoopCount, math.MaxUint16)
 	}
-	if !b.In(image.Rectangle{Max: image.Point{X: g.Config.Width, Y: g.Config.Height}}) {
-		return errors.New("gifenc: image block is out of bounds")
+	if g.Config.ColorModel != nil {
+		p, ok := g.Config.ColorModel.(color.Palette)
+		if !ok {
+			return errors.New("gifenc: GIF color model must be a color.Palette")
+		}
+		if err := gifpix.ValidatePalette(p); err != nil {
+			return fmt.Errorf("gifenc: global palette: %w", err)
+		}
+	}
+	screen := image.Rect(0, 0, g.Config.Width, g.Config.Height)
+	for i, pm := range g.Image {
+		if err := gifpix.Validate(pm); err != nil {
+			return fmt.Errorf("gifenc: image %d: %w", i, err)
+		}
+		if b := pm.Bounds(); !b.In(screen) {
+			return fmt.Errorf("gifenc: image %d: bounds %v are outside the screen %v", i, b, screen)
+		}
+		if d := g.Delay[i]; d < 0 || d > math.MaxUint16 {
+			return fmt.Errorf("gifenc: image %d: delay %d is out of range [0,%d]", i, d, math.MaxUint16)
+		}
+		if g.Disposal != nil && g.Disposal[i] > maxDisposal {
+			return fmt.Errorf("gifenc: image %d: disposal method %d is over %d", i, g.Disposal[i], maxDisposal)
+		}
 	}
 	return nil
 }
 
 // prepareImageBlock serializes all per-frame metadata up to and including the LZW
-// minimum code size byte, and collects the pixel data. It is safe to call
+// minimum code size byte, and collects the pixel data. g must be valid. It is safe to call
 // concurrently once writeHeader has run, since the global color table is then fixed.
 func prepareImageBlock(pm *image.Paletted, delay int, disposal byte, g *gif.GIF, globalColorTable []byte, globalCTLen int) (preparedFrame, error) {
-	if err := validateImageBlock(pm, g); err != nil {
-		return preparedFrame{}, err
-	}
 	b := pm.Bounds()
 
 	// A frame can declare only one transparent index, so pixels using any other
@@ -219,13 +236,10 @@ func prepareImageBlock(pm *image.Paletted, delay int, disposal byte, g *gif.GIF,
 		pixelMap[i] = byte(i)
 	}
 	for i, c := range pm.Palette {
-		if c == nil {
-			return preparedFrame{}, errors.New("gifenc: cannot encode color table with nil entries")
-		}
 		if _, _, _, a := c.RGBA(); a == 0 {
 			if transparentIndex < 0 {
 				transparentIndex = i
-			} else if i < len(pixelMap) {
+			} else {
 				pixelMap[i] = byte(transparentIndex)
 				remap = true
 			}
@@ -336,7 +350,7 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 		lzwOpts = *opts.LZW
 	}
 
-	if len(g.Image) == 0 {
+	if g == nil || len(g.Image) == 0 {
 		return errors.New("gifenc: must provide at least one image")
 	}
 	if len(g.Image) != len(g.Delay) {
@@ -347,14 +361,15 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 	}
 
 	eg := *g
-	if eg.Config == (image.Config{}) {
+	if eg.Config == (image.Config{}) && g.Image[0] != nil {
 		p := g.Image[0].Bounds().Max
 		eg.Config.Width = p.X
 		eg.Config.Height = p.Y
-	} else if eg.Config.ColorModel != nil {
-		if _, ok := eg.Config.ColorModel.(color.Palette); !ok {
-			return errors.New("gifenc: GIF color model must be a color.Palette")
-		}
+	}
+	// Everything is checked before anything is written, so a GIF that cannot be encoded
+	// leaves w alone.
+	if err := validate(&eg); err != nil {
+		return err
 	}
 
 	var bw *bufio.Writer
@@ -370,18 +385,11 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 		return e.err
 	}
 
-	// Validate every frame up front so a GIF that cannot be encoded fails before
-	// anything is written. Frames are prepared later by the worker that compresses
-	// them, so a long animation is never held in memory all at once.
+	// Each frame is prepared by the worker that compresses it, so a long animation is
+	// never held in memory all at once.
 	nFrames := len(g.Image)
 	bytesTotal := 0
-	for i, pm := range g.Image {
-		if err := validateImageBlock(pm, &eg); err != nil {
-			return err
-		}
-		if d := g.Delay[i]; d < 0 || d > math.MaxUint16 {
-			return fmt.Errorf("gifenc: delay %d of image %d is out of range [0,%d]", d, i, math.MaxUint16)
-		}
+	for _, pm := range g.Image {
 		b := pm.Bounds()
 		bytesTotal += b.Dx() * b.Dy()
 	}

@@ -1,6 +1,7 @@
 package gifenc_test
 
 import (
+	"bufio"
 	"bytes"
 	"image"
 	"image/color"
@@ -140,12 +141,43 @@ func TestEncodeAll_severalTransparentEntries(t *testing.T) {
 	}
 }
 
-func TestEncodeAll_rejectsBadDelay(t *testing.T) {
-	for _, delay := range []int{-1, 65536} {
-		g := makeTestGIF()
-		g.Delay[1] = delay
-		if err := gifenc.EncodeAll(&bytes.Buffer{}, g, nil); err == nil {
-			t.Errorf("delay %d was accepted", delay)
-		}
+func TestEncodeAll_rejectsInvalid(t *testing.T) {
+	for name, breakIt := range map[string]func(*stdgif.GIF){
+		"no images":            func(g *stdgif.GIF) { g.Image, g.Delay = nil, nil },
+		"nil first image":      func(g *stdgif.GIF) { g.Image[0] = nil },
+		"nil image":            func(g *stdgif.GIF) { g.Image[1] = nil },
+		"index out of range":   func(g *stdgif.GIF) { g.Image[1].Pix[3] = 9 },
+		"nil color":            func(g *stdgif.GIF) { g.Image[1].Palette = color.Palette{nil, nil, nil, nil} },
+		"image off the screen": func(g *stdgif.GIF) { g.Image[1].Rect = image.Rect(1, 0, 9, 8) },
+		"screen too wide":      func(g *stdgif.GIF) { g.Config = image.Config{Width: 65536, Height: 8} },
+		"loop count too large": func(g *stdgif.GIF) { g.LoopCount = 65536 },
+		"disposal too large":   func(g *stdgif.GIF) { g.Disposal = []byte{0, 8} },
+		"delay too large":      func(g *stdgif.GIF) { g.Delay[1] = 65536 },
+		"negative delay":       func(g *stdgif.GIF) { g.Delay[1] = -1 },
+		"not a palette": func(g *stdgif.GIF) {
+			g.Config = image.Config{ColorModel: color.RGBAModel, Width: 8, Height: 8}
+		},
+		"global palette too large": func(g *stdgif.GIF) {
+			g.Config = image.Config{ColorModel: make(color.Palette, 257), Width: 8, Height: 8}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := makeTestGIF()
+			breakIt(g)
+			// EncodeAll uses a *bufio.Writer as it is, so a partial header would show.
+			w := bufio.NewWriter(&bytes.Buffer{})
+			if err := gifenc.EncodeAll(w, g, nil); err == nil {
+				t.Error("accepted")
+			}
+			if n := w.Buffered(); n > 0 {
+				t.Errorf("%d bytes written before the error", n)
+			}
+		})
 	}
+
+	t.Run("nil", func(t *testing.T) {
+		if err := gifenc.EncodeAll(&bytes.Buffer{}, nil, nil); err == nil {
+			t.Error("accepted")
+		}
+	})
 }

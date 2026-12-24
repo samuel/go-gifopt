@@ -12,6 +12,7 @@ import (
 
 	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/giflimit"
+	"samuelks.com/gifopt/internal/gifpix"
 )
 
 // Config controls Optimize. The zero value is lossless.
@@ -114,6 +115,9 @@ func Scale(g *gif.GIF, multiplier int) {
 // rather than approximated. The exceptions are the two Config fields whose names
 // begin with Lossy, both off by default.
 //
+// An invalid GIF, such as one with a nil image or a pixel outside its palette, is an
+// error and is left as it was.
+//
 // Candidate sizes are compared with compress/lzw, so an encoder that compresses
 // worse than that may still produce a larger file. The output uses only
 // DisposalNone and DisposalBackground.
@@ -125,8 +129,8 @@ func Optimize(g *gif.GIF, cfg Config) error {
 		return fmt.Errorf("frames: delay count %d does not match image count %d", len(g.Delay), len(g.Image))
 	}
 	for i, im := range g.Image {
-		if len(im.Palette) == 0 {
-			return fmt.Errorf("frames: image %d has no palette", i)
+		if err := gifpix.Validate(im); err != nil {
+			return fmt.Errorf("frames: image %d: %w", i, err)
 		}
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)

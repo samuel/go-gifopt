@@ -697,6 +697,17 @@ func TestOptimizeRejectsBadInput(t *testing.T) {
 			t.Error("expected an error for a frame with no palette")
 		}
 	})
+
+	t.Run("malformed image", func(t *testing.T) {
+		im := paletted(image.Rect(0, 0, 2, 1), pal, 0, 1)
+		bad := paletted(image.Rect(0, 0, 2, 1), pal, 0, 9) // the palette has 4 entries
+		for _, second := range []*image.Paletted{nil, bad} {
+			g := testGIF([]*image.Paletted{im, second}, []int{10, 10}, 2, 1)
+			if err := Optimize(g, Config{}); err == nil {
+				t.Errorf("expected an error for %v", second)
+			}
+		}
+	})
 }
 
 func TestOptimizeAlwaysSetsDisposal(t *testing.T) {

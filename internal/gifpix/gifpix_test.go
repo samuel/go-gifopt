@@ -108,3 +108,36 @@ func TestLitWidthIgnoresSubImagePadding(t *testing.T) {
 		t.Errorf("got %d, want 2: only the pixels inside the bounds count", got)
 	}
 }
+
+func TestValidate(t *testing.T) {
+	r := image.Rect(0, 0, 3, 2)
+	withNil := palette(3)
+	withNil[1] = nil
+	parent := image.NewPaletted(image.Rect(0, 0, 8, 8), palette(2))
+
+	for _, tc := range []struct {
+		name string
+		im   *image.Paletted
+		ok   bool
+	}{
+		{"valid", image.NewPaletted(r, palette(2)), true},
+		{"256 colors", image.NewPaletted(r, palette(256)), true},
+		{"sub-image at the end of its parent", parent.SubImage(image.Rect(5, 6, 8, 8)).(*image.Paletted), true},
+		{"empty bounds", parent.SubImage(image.Rect(20, 20, 30, 30)).(*image.Paletted), true},
+		{"nil", nil, false},
+		{"no palette", image.NewPaletted(r, nil), false},
+		{"257 colors", image.NewPaletted(r, palette(257)), false},
+		{"nil color", image.NewPaletted(r, withNil), false},
+		{"index outside the palette", &image.Paletted{Pix: []byte{0, 1, 2, 0, 0, 0}, Stride: 3, Rect: r, Palette: palette(2)}, false},
+		{"too few pixels", &image.Paletted{Pix: make([]byte, 5), Stride: 3, Rect: r, Palette: palette(2)}, false},
+		{"no pixels", &image.Paletted{Stride: 3, Rect: r, Palette: palette(2)}, false},
+		{"stride too small", &image.Paletted{Pix: make([]byte, 6), Stride: 2, Rect: r, Palette: palette(2)}, false},
+		{"zero stride", &image.Paletted{Pix: make([]byte, 6), Rect: r, Palette: palette(2)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := Validate(tc.im); (err == nil) != tc.ok {
+				t.Errorf("got error %v, want valid = %v", err, tc.ok)
+			}
+		})
+	}
+}
