@@ -103,6 +103,16 @@ func Noise() *gif.GIF {
 	return g
 }
 
+// ByName returns the GIF of the fixture with the given name, and panics if there is none.
+func ByName(name string) *gif.GIF {
+	for _, f := range Fixtures() {
+		if f.Name == name {
+			return f.GIF()
+		}
+	}
+	panic("giftest: no fixture named " + name)
+}
+
 // Fixtures returns every synthetic fixture.
 func Fixtures() []Fixture {
 	return []Fixture{

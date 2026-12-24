@@ -8,66 +8,88 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"image/gif"
+	"io"
 	"os"
 
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/internal/gifdecode"
 )
 
+// Exit codes.
+const (
+	exitSame      = 0
+	exitDifferent = 1
+	exitError     = 2
+)
+
 func main() {
-	verbose := flag.Bool("v", false, "report animation statistics even when the GIFs match")
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: gifdiff [options] <a.gif> <b.gif>\n\n")
-		fmt.Fprintf(os.Stderr, "Compares two GIF files for visual differences.\n")
-		fmt.Fprintf(os.Stderr, "Frames are composited and coalesced first, so structural changes\n")
-		fmt.Fprintf(os.Stderr, "(merged frames, shrunk bounds, rewritten palettes) are not differences.\n\n")
-		fmt.Fprintf(os.Stderr, "Exit codes: 0 = identical, 1 = visual difference, 2 = error.\n\n")
-		fmt.Fprintf(os.Stderr, "Options:\n")
-		flag.PrintDefaults()
-	}
-	flag.Parse()
-
-	args := flag.Args()
-	if len(args) != 2 {
-		flag.Usage()
-		os.Exit(2)
+// run executes the command and returns its exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	printTo := func(w io.Writer, format string, args ...any) {
+		fmt.Fprintf(w, format, args...) //nolint:errcheck // the exit code still carries the result
 	}
 
-	gA, err := loadGIF(args[0])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", args[0], err)
-		os.Exit(2)
+	flags := flag.NewFlagSet("gifdiff", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	verbose := flags.Bool("v", false, "report animation statistics even when the GIFs match")
+	flags.Usage = func() {
+		printTo(stderr, "Usage: gifdiff [options] <a.gif> <b.gif>\n\n")
+		printTo(stderr, "Compares two GIF files for visual differences.\n")
+		printTo(stderr, "Frames are composited and coalesced first, so structural changes\n")
+		printTo(stderr, "(merged frames, shrunk bounds, rewritten palettes) are not differences.\n\n")
+		printTo(stderr, "Exit codes: 0 = identical, 1 = visual difference, 2 = error.\n\n")
+		printTo(stderr, "Options:\n")
+		flags.PrintDefaults()
 	}
-	gB, err := loadGIF(args[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: reading %s: %v\n", args[1], err)
-		os.Exit(2)
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitSame
+		}
+		return exitError
+	}
+	if flags.NArg() != 2 {
+		flags.Usage()
+		return exitError
 	}
 
-	res := gifdiff.Compare(gA, gB)
+	var gifs [2]*gif.GIF
+	for i, path := range flags.Args() {
+		g, err := loadGIF(path)
+		if err != nil {
+			printTo(stderr, "error: reading %s: %v\n", path, err)
+			return exitError
+		}
+		gifs[i] = g
+	}
+
+	res := gifdiff.Compare(gifs[0], gifs[1])
 
 	for _, m := range res.VisualMessages() {
-		fmt.Printf("visual: %s\n", m)
+		printTo(stdout, "visual: %s\n", m)
 	}
 	for _, m := range res.InfoMessages() {
-		fmt.Printf("info:   %s\n", m)
+		printTo(stdout, "info:   %s\n", m)
 	}
 
 	if res.HasVisualDiff() {
-		os.Exit(1)
+		return exitDifferent
 	}
 
 	if *verbose {
-		fmt.Printf("info:   %d frame(s) → %d state(s), %dcs, %dx%d\n",
+		printTo(stdout, "info:   %d frame(s) → %d state(s), %dcs, %dx%d\n",
 			res.FramesA, res.StatesA, res.DurationA, res.SizeA.X, res.SizeA.Y)
-		fmt.Printf("info:   %d frame(s) → %d state(s), %dcs, %dx%d\n",
+		printTo(stdout, "info:   %d frame(s) → %d state(s), %dcs, %dx%d\n",
 			res.FramesB, res.StatesB, res.DurationB, res.SizeB.X, res.SizeB.Y)
 	}
-	fmt.Println("ok: no visual differences found")
+	printTo(stdout, "ok: no visual differences found\n")
+	return exitSame
 }
 
 func loadGIF(path string) (*gif.GIF, error) {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"image/gif"
@@ -57,93 +58,148 @@ func resolvedConcurrency(c int) int {
 }
 
 func main() {
-	level := flag.Int("O", levelDefault,
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes the command and returns its exit code: 0 for success, 1 if a file failed
+// or the arguments make no sense, and 2 for a flag that does not parse.
+func run(args []string, stdout, stderr io.Writer) int {
+	opts, code := parseArgs(args, stderr)
+	if opts == nil {
+		return code
+	}
+	for _, inputPath := range opts.inputs {
+		outPath := opts.output
+		if outPath == "" {
+			ext := filepath.Ext(inputPath)
+			outPath = strings.TrimSuffix(inputPath, ext) + "_opt" + ext
+		}
+		if err := processFile(stdout, stderr, inputPath, outPath, opts.settings); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err) //nolint:errcheck // there is nowhere left to report to
+			code = 1
+		}
+	}
+	return code
+}
+
+// settings is how to process each file.
+type settings struct {
+	optimizeFrames bool
+	frames         frames.Config
+	lzw            gifenc.LZWOptions
+	concurrency    int
+	verify         bool
+}
+
+// options is a parsed command line.
+type options struct {
+	settings
+
+	inputs []string
+	output string // empty means a name derived from each input
+}
+
+// parseArgs returns nil options and an exit code if there is nothing to run, after
+// writing the reason to stderr.
+func parseArgs(args []string, stderr io.Writer) (*options, int) {
+	flags := flag.NewFlagSet("gifopt", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	printf := func(format string, args ...any) {
+		fmt.Fprintf(stderr, format, args...) //nolint:errcheck // there is nowhere left to report to
+	}
+
+	level := flags.Int("O", levelDefault,
 		"optimization level: 0=re-encode only, 1=fast, 2=balanced, 3=thorough. "+
 			"Compared to level 3, output is typically about 0.8% larger at level 2 (5x faster), "+
 			"13% larger at level 1 (11x faster) and 52% larger at level 0. "+
 			"Flags set explicitly override the level")
 
 	// Frame optimization flags
-	disableCompressCheck := flag.Bool("disable-compress-check", false,
+	disableCompressCheck := flags.Bool("disable-compress-check", false,
 		"don't compress each transparency candidate to pick the smallest (faster, larger output)")
-	disableTransparency := flag.Bool("disable-transparency", false,
+	disableTransparency := flags.Bool("disable-transparency", false,
 		"don't make pixels that are unchanged from the previous frame transparent")
-	disableDisposalSelection := flag.Bool("disable-disposal-selection", false,
+	disableDisposalSelection := flags.Bool("disable-disposal-selection", false,
 		"don't try clearing the previous frame (DisposalBackground) to save space; clears the animation needs are still used")
-	lossyForceTransparent := flag.Bool("lossy-force-transparent", false,
+	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
 		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
-	lossyTolerance := flag.Int("lossy-transparency-tolerance", 0,
+	lossyTolerance := flags.Int("lossy-transparency-tolerance", 0,
 		"LOSSY: leave a pixel unpainted when the canvas already shows a color within this many steps per channel (0=off). "+
 			"Mainly helps GIFs made from video: 4 is hard to notice, 8 saves much more but is visible side by side")
 
-	maxPixels := flag.Int("max-pixels", 0,
+	maxPixels := flags.Int("max-pixels", 0,
 		"refuse a GIF with more pixels than this, counted over all frames or as the area they span (0=no limit)")
 
 	// LZW flags. The defaults are the library's, so running with no flags matches
 	// what gifenc.EncodeAll would produce.
 	defLZW := gifenc.DefaultLZWOptions()
-	lzwAlignment := flag.Int("lzw-alignment", defLZW.Alignment,
+	lzwAlignment := flags.Int("lzw-alignment", defLZW.Alignment,
 		"block search granularity in bytes (0=use -lzw-alignment-positions; 1=every byte, smallest output "+
 			"but much slower on large frames). Prefer -lzw-alignment-positions, which searches every frame "+
 			"with the same effort")
-	lzwAlignmentPositions := flag.Int("lzw-alignment-positions", defLZW.AlignmentPositions,
+	lzwAlignmentPositions := flags.Int("lzw-alignment-positions", defLZW.AlignmentPositions,
 		"number of candidate block starts to search per frame, regardless of frame size (0=library default). "+
 			"Encoding time is roughly proportional to it")
-	lzwMaxDict := flag.Int("lzw-max-dict", defLZW.MaxDictionary,
+	lzwMaxDict := flags.Int("lzw-max-dict", defLZW.MaxDictionary,
 		"clear the LZW dictionary when it reaches this size (0=4096, the GIF maximum)")
-	lzwNonGreedy := flag.Bool("lzw-non-greedy", defLZW.NonGreedy,
+	lzwNonGreedy := flags.Bool("lzw-non-greedy", defLZW.NonGreedy,
 		"use one-step lookahead matching, for smaller output at some cost in speed")
-	lzwMinNonGreedyMatch := flag.Int("lzw-min-non-greedy-match", defLZW.MinNonGreedyMatch,
+	lzwMinNonGreedyMatch := flags.Int("lzw-min-non-greedy-match", defLZW.MinNonGreedyMatch,
 		"minimum match length considered for non-greedy search")
-	lzwMinImprovement := flag.Int("lzw-min-improvement", defLZW.MinImprovement,
+	lzwMinImprovement := flags.Int("lzw-min-improvement", defLZW.MinImprovement,
 		"minimum extra bytes saved to accept a non-greedy match")
-	lzwSplitRuns := flag.Bool("lzw-split-runs", defLZW.SplitRuns,
+	lzwSplitRuns := flags.Bool("lzw-split-runs", defLZW.SplitRuns,
 		"allow non-greedy matching to split long runs of the same byte")
-	lzwSmartGreedy := flag.Bool("lzw-smart-greedy", defLZW.SmartGreedy,
+	lzwSmartGreedy := flags.Bool("lzw-smart-greedy", defLZW.SmartGreedy,
 		"also run a greedy sweep and keep the better result per block, so non-greedy matching can't do worse than greedy")
-	lzwNoClearCode := flag.Bool("lzw-no-clear-code", !defLZW.StartWithClearCode,
+	lzwNoClearCode := flags.Bool("lzw-no-clear-code", !defLZW.StartWithClearCode,
 		"omit the initial LZW clear code (not recommended; most decoders require it)")
 
-	concurrency := flag.Int("concurrency", 0,
+	concurrency := flags.Int("concurrency", 0,
 		"number of parallel LZW workers (0 = runtime.NumCPU(), 1 = sequential)")
 
-	verify := flag.Bool("verify", false,
+	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
 			"(with -lossy-transparency-tolerance, on any pixel off by more than the tolerance)")
 
-	output := flag.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
+	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: gifopt [options] <input.gif> [...]\n\n")
-		fmt.Fprintf(os.Stderr, "Makes GIFs smaller without changing how they look, by optimizing frames\n")
-		fmt.Fprintf(os.Stderr, "and LZW compression.\n\n")
-		fmt.Fprintf(os.Stderr, "Start with -O. All levels are lossless. Only the -lossy-* flags change what\n")
-		fmt.Fprintf(os.Stderr, "a viewer sees, and they work with any level.\n\n")
-		fmt.Fprintf(os.Stderr, "Options:\n")
-		flag.PrintDefaults()
+	flags.Usage = func() {
+		printf("Usage: gifopt [options] <input.gif> [...]\n\n")
+		printf("Makes GIFs smaller without changing how they look, by optimizing frames\n")
+		printf("and LZW compression.\n\n")
+		printf("Start with -O. All levels are lossless. Only the -lossy-* flags change what\n")
+		printf("a viewer sees, and they work with any level.\n\n")
+		printf("Options:\n")
+		flags.PrintDefaults()
 	}
-	flag.Parse()
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, 0
+		}
+		return nil, 2
+	}
 
-	args := flag.Args()
-	if len(args) == 0 {
-		flag.Usage()
-		os.Exit(1)
+	inputs := flags.Args()
+	if len(inputs) == 0 {
+		flags.Usage()
+		return nil, 1
 	}
-	if len(args) > 1 && *output != "" {
-		fmt.Fprintln(os.Stderr, "error: -o may not be used with multiple input files")
-		os.Exit(1)
+	if len(inputs) > 1 && *output != "" {
+		printf("error: -o may not be used with multiple input files\n")
+		return nil, 1
 	}
 
 	var animCfg frames.Config
 	optimizeFrames, lzwOpts, err := settingsForLevel(*level)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		printf("error: %v\n", err)
+		return nil, 1
 	}
 
-	// Explicitly set flags override the level. flag.Visit visits only flags that were
+	// Explicitly set flags override the level. Visit visits only flags that were
 	// set.
-	flag.Visit(func(f *flag.Flag) {
+	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "disable-compress-check":
 			animCfg.DisableFrameCompressibilityCheck = *disableCompressCheck
@@ -178,25 +234,22 @@ func main() {
 		}
 	})
 
-	exitCode := 0
-	for _, inputPath := range args {
-		outPath := *output
-		if outPath == "" {
-			ext := filepath.Ext(inputPath)
-			base := strings.TrimSuffix(inputPath, ext)
-			outPath = base + "_opt" + ext
-		}
-		if err := processFile(os.Stdout, os.Stderr, inputPath, outPath, animCfg, lzwOpts, *concurrency, *verify, optimizeFrames); err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			exitCode = 1
-		}
-	}
-	os.Exit(exitCode)
+	return &options{
+		inputs: inputs,
+		output: *output,
+		settings: settings{
+			optimizeFrames: optimizeFrames,
+			frames:         animCfg,
+			lzw:            lzwOpts,
+			concurrency:    *concurrency,
+			verify:         *verify,
+		},
+	}, 0
 }
 
 // processFile optimizes one file. It writes its report to stdout, or to stderr when
 // outPath is "-" and the GIF itself goes to stdout.
-func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg frames.Config, lzwOpts gifenc.LZWOptions, concurrency int, verify, optimizeFrames bool) error {
+func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settings) error {
 	report := stdout
 	if outPath == "-" {
 		report = stderr
@@ -213,7 +266,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 	}
 	originalSize := len(inputData)
 
-	g, err := gifdecode.Decode(inputData, animCfg.MaxPixels)
+	g, err := gifdecode.Decode(inputData, cfg.frames.MaxPixels)
 	if err != nil {
 		return fmt.Errorf("decoding %s: %w", inputPath, err)
 	}
@@ -222,8 +275,8 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 
 	// Decode a separate copy, since optimization modifies g in place.
 	var reference *gif.GIF
-	if verify {
-		reference, err = gifdecode.Decode(inputData, animCfg.MaxPixels)
+	if cfg.verify {
+		reference, err = gifdecode.Decode(inputData, cfg.frames.MaxPixels)
 		if err != nil {
 			return fmt.Errorf("decoding %s: %w", inputPath, err)
 		}
@@ -238,11 +291,11 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 		return fmt.Errorf("encoding before frame optimization: %w", err)
 	}
 
-	if !optimizeFrames {
+	if !cfg.optimizeFrames {
 		printf("      Skipped at this optimization level; the frames are re-encoded as they came in\n")
 	} else {
 		framesBefore := len(g.Image)
-		if err := frames.Optimize(g, animCfg); err != nil {
+		if err := frames.Optimize(g, cfg.frames); err != nil {
 			return fmt.Errorf("frame optimization: %w", err)
 		}
 		framesAfter := len(g.Image)
@@ -269,7 +322,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 			fmtBytes(-framesDelta), fmtPct(-framesDelta, baselineSize))
 	}
 
-	workers := resolvedConcurrency(concurrency)
+	workers := resolvedConcurrency(cfg.concurrency)
 	if workers == 1 {
 		printf("\n[2/2] LZW optimization (sequential)\n")
 	} else {
@@ -279,8 +332,8 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 	nFrames := len(g.Image)
 	var lastProgress string
 	encOpts := gifenc.Options{
-		LZW:         &lzwOpts,
-		Concurrency: concurrency,
+		LZW:         &cfg.lzw,
+		Concurrency: cfg.concurrency,
 		Progress: func(p gifenc.Progress) {
 			pct := 0.0
 			if p.BytesTotal > 0 {
@@ -325,13 +378,13 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 	printf("    LZW opt:   %s  (%s of intermediate)\n", fmtSignedBytes(lzwDelta), fmtPct(lzwDelta, framesSize))
 	printf("─────────────────────────────────────────\n")
 
-	if verify {
+	if cfg.verify {
 		out, err := gifdecode.Decode(outBuf.Bytes(), 0)
 		if err != nil {
 			return fmt.Errorf("verifying: the result did not decode: %w", err)
 		}
 		res := gifdiff.Compare(reference, out)
-		if tol := animCfg.LossyTransparencyTolerance; tol > 0 {
+		if tol := cfg.frames.LossyTransparencyTolerance; tol > 0 {
 			// Pixels may differ, so check that none is off by more than the tolerance
 			// and that structure and timing are unchanged.
 			if res.SizeA != res.SizeB || res.StatesA != res.StatesB {

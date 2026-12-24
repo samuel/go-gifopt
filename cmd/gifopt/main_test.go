@@ -2,15 +2,21 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"image/gif"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
+	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifdecode"
+
 	"samuelks.com/gifopt"
-	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/internal/giftest"
 )
@@ -72,12 +78,86 @@ func TestSettingsForLevel(t *testing.T) {
 	})
 }
 
-// writeInput saves the thoroughly optimized noise fixture and returns its path and
-// contents.
-func writeInput(t *testing.T) (string, []byte) {
+// allFlags sets every flag to a value that differs from its default at -O 1, with the
+// change each makes to what level 1 gives.
+var allFlags = []struct {
+	name  string
+	args  []string
+	apply func(*options)
+}{
+	{"O", []string{"-O", "0"}, func(o *options) { o.optimizeFrames, o.lzw, _ = settingsForLevel(levelRepack) }},
+	{"disable-compress-check", []string{"-disable-compress-check"}, func(o *options) { o.frames.DisableFrameCompressibilityCheck = true }},
+	{"disable-transparency", []string{"-disable-transparency"}, func(o *options) { o.frames.DisableTransparencyBetweenFrames = true }},
+	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
+	{"lossy-force-transparent", []string{"-lossy-force-transparent"}, func(o *options) { o.frames.LossyForceTransparentColor = true }},
+	{"lossy-transparency-tolerance", []string{"-lossy-transparency-tolerance", "4"}, func(o *options) { o.frames.LossyTransparencyTolerance = 4 }},
+	{"max-pixels", []string{"-max-pixels", "99"}, func(o *options) { o.frames.MaxPixels = 99 }},
+	{"lzw-alignment", []string{"-lzw-alignment", "77"}, func(o *options) { o.lzw.Alignment = 77 }},
+	{"lzw-alignment-positions", []string{"-lzw-alignment-positions", "33"}, func(o *options) { o.lzw.AlignmentPositions = 33 }},
+	{"lzw-max-dict", []string{"-lzw-max-dict", "1000"}, func(o *options) { o.lzw.MaxDictionary = 1000 }},
+	{"lzw-non-greedy", []string{"-lzw-non-greedy"}, func(o *options) { o.lzw.NonGreedy = true }},
+	{"lzw-min-non-greedy-match", []string{"-lzw-min-non-greedy-match", "9"}, func(o *options) { o.lzw.MinNonGreedyMatch = 9 }},
+	{"lzw-min-improvement", []string{"-lzw-min-improvement", "8"}, func(o *options) { o.lzw.MinImprovement = 8 }},
+	{"lzw-split-runs", []string{"-lzw-split-runs"}, func(o *options) { o.lzw.SplitRuns = true }},
+	{"lzw-smart-greedy", []string{"-lzw-smart-greedy"}, func(o *options) { o.lzw.SmartGreedy = true }},
+	{"lzw-no-clear-code", []string{"-lzw-no-clear-code"}, func(o *options) { o.lzw.StartWithClearCode = false }},
+	{"concurrency", []string{"-concurrency", "3"}, func(o *options) { o.concurrency = 3 }},
+	{"verify", []string{"-verify"}, func(o *options) { o.verify = true }},
+	{"o", []string{"-o", "out.gif"}, func(o *options) { o.output = "out.gif" }},
+}
+
+func TestFlagsOverrideLevel(t *testing.T) {
+	parse := func(t *testing.T, args ...string) *options {
+		t.Helper()
+		var stderr bytes.Buffer
+		opts, code := parseArgs(append(args, "in.gif"), &stderr)
+		if opts == nil {
+			t.Fatalf("exit code %d: %s", code, stderr.String())
+		}
+		return opts
+	}
+
+	covered := map[string]bool{}
+	for _, tc := range allFlags {
+		covered[tc.name] = true
+		t.Run(tc.name, func(t *testing.T) {
+			level1, want := parse(t, "-O", "1"), parse(t, "-O", "1")
+			got := parse(t, append([]string{"-O", "1"}, tc.args...)...)
+			tc.apply(want)
+			if reflect.DeepEqual(want, level1) {
+				t.Fatal("the test sets the flag to its default, which shows nothing")
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%v:\n got %+v\nwant %+v", tc.args, got, want)
+			}
+		})
+	}
+
+	var usage bytes.Buffer
+	parseArgs([]string{"-h"}, &usage)
+	for _, m := range regexp.MustCompile(`(?m)^  -(\S+)`).FindAllStringSubmatch(usage.String(), -1) {
+		if !covered[m[1]] {
+			t.Errorf("flag -%s is not in allFlags", m[1])
+		}
+	}
+}
+
+func TestDefaultOptions(t *testing.T) {
+	opts, _ := parseArgs([]string{"in.gif"}, io.Discard)
+	want := &options{
+		inputs:   []string{"in.gif"},
+		settings: settings{optimizeFrames: true, lzw: gifenc.DefaultLZWOptions()},
+	}
+	if !reflect.DeepEqual(opts, want) {
+		t.Errorf("got %+v, want %+v", opts, want)
+	}
+}
+
+// save writes g to a file and returns its path and contents.
+func save(t *testing.T, g *gif.GIF) (string, []byte) {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := gifopt.OptimizeGIF(&buf, giftest.Noise(), &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+	if err := gif.EncodeAll(&buf, g); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "in.gif")
@@ -87,59 +167,160 @@ func writeInput(t *testing.T) (string, []byte) {
 	return path, buf.Bytes()
 }
 
-func TestProcessFileToStdout(t *testing.T) {
-	in, data := writeInput(t)
-	_, lzw, err := settingsForLevel(levelDefault)
+func read(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
 
-	var stdout, stderr bytes.Buffer
-	if err := processFile(&stdout, &stderr, in, "-", frames.Config{}, lzw, 0, true, true); err != nil {
+// runCommand runs the command and checks its exit code.
+func runCommand(t *testing.T, wantCode int, args ...string) (stdout, stderr string) {
+	t.Helper()
+	var outBuf, errBuf bytes.Buffer
+	if code := run(args, &outBuf, &errBuf); code != wantCode {
+		t.Fatalf("gifopt %v: exit code %d, want %d\nstderr: %s", args, code, wantCode, errBuf.String())
+	}
+	return outBuf.String(), errBuf.String()
+}
+
+func TestRunMatchesLibrary(t *testing.T) {
+	in, data := save(t, giftest.ByName("full-frames-opaque"))
+	stdout, stderr := runCommand(t, 0, "-verify", in)
+
+	var want bytes.Buffer
+	if err := gifopt.Optimize(&want, bytes.NewReader(data), nil); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(stdout.Bytes(), []byte("GIF89a")) {
-		t.Fatalf("stdout does not start with a GIF header: %q", stdout.Bytes()[:min(20, stdout.Len())])
+	if want.Len() >= len(data) {
+		t.Fatal("the fixture does not get smaller, so this shows nothing")
 	}
-	want, err := gif.DecodeAll(bytes.NewReader(data))
+	out := strings.TrimSuffix(in, ".gif") + "_opt.gif"
+	if !bytes.Equal(read(t, out), want.Bytes()) {
+		t.Error("the output differs from gifopt.Optimize")
+	}
+	if !bytes.Equal(read(t, in), data) {
+		t.Error("the input was modified")
+	}
+	for _, s := range []string{"Final size", "no visual differences", "Output: " + out} {
+		if !strings.Contains(stdout, s) {
+			t.Errorf("the report lacks %q:\n%s", s, stdout)
+		}
+	}
+	if stderr != "" {
+		t.Errorf("unexpected stderr output: %q", stderr)
+	}
+}
+
+func TestRunToStdout(t *testing.T) {
+	in, data := save(t, giftest.ByName("full-frames-opaque"))
+	stdout, stderr := runCommand(t, 0, "-verify", "-o", "-", in)
+
+	want, err := gifdecode.Decode(data, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := gif.DecodeAll(&stdout)
+	got, err := gifdecode.Decode([]byte(stdout), 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("stdout is not a GIF: %v", err)
 	}
 	if res := gifdiff.Compare(want, got); res.HasVisualDiff() {
 		t.Errorf("the output renders differently:\n  %s", strings.Join(res.VisualMessages(), "\n  "))
 	}
-	if !strings.Contains(stderr.String(), "Final size") {
+	if !strings.Contains(stderr, "Final size") {
 		t.Error("the report did not go to stderr")
 	}
 }
 
-func TestProcessFileKeepsSmallerInput(t *testing.T) {
-	in, data := writeInput(t)
-	_, lzw, err := settingsForLevel(levelRepack)
-	if err != nil {
+func TestRunKeepsSmallerInput(t *testing.T) {
+	var buf bytes.Buffer
+	if err := gifopt.OptimizeGIF(&buf, giftest.Noise(), &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
 		t.Fatal(err)
 	}
-
-	out := filepath.Join(t.TempDir(), "out.gif")
-	var stdout, stderr bytes.Buffer
-	if err := processFile(&stdout, &stderr, in, out, frames.Config{}, lzw, 0, false, false); err != nil {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.gif"), filepath.Join(dir, "out.gif")
+	if err := os.WriteFile(in, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
+	stdout, _ := runCommand(t, 0, "-O", "0", "-o", out, in)
+	if got := read(t, out); !bytes.Equal(got, buf.Bytes()) {
+		t.Errorf("wrote %d bytes, want the %d-byte input unchanged", len(got), buf.Len())
 	}
-	if !bytes.Equal(got, data) {
-		t.Errorf("wrote %d bytes, want the %d-byte input unchanged", len(got), len(data))
-	}
-	if !strings.Contains(stdout.String(), "Kept the input file") {
+	if !strings.Contains(stdout, "Kept the input file") {
 		t.Error("the report does not say the input was kept")
 	}
-	if stderr.Len() > 0 {
-		t.Errorf("unexpected stderr output: %q", stderr.String())
+}
+
+// A file that fails must not stop the ones after it.
+func TestRunContinuesAfterError(t *testing.T) {
+	first, _ := save(t, giftest.ByName("full-frames-opaque"))
+	last, _ := save(t, giftest.ByName("full-frames-opaque"))
+	missing := filepath.Join(t.TempDir(), "missing.gif")
+	_, stderr := runCommand(t, 1, first, missing, last)
+	if !strings.Contains(stderr, missing) {
+		t.Errorf("stderr does not name the file that failed: %q", stderr)
+	}
+	for _, in := range []string{first, last} {
+		read(t, strings.TrimSuffix(in, ".gif")+"_opt.gif")
+	}
+}
+
+// A failed check must not leave an output file behind.
+func TestRunWritesNothingOnFailure(t *testing.T) {
+	in, _ := save(t, giftest.ByName("full-256-palette"))
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"verify", []string{"-verify", "-lossy-force-transparent"}, "renders differently"},
+		{"max pixels", []string{"-max-pixels", "10"}, "too many pixels"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out.gif")
+			_, stderr := runCommand(t, 1, append(tc.args, "-o", out, in)...)
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("stderr lacks %q: %q", tc.want, stderr)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("an output file was written (stat error: %v)", err)
+			}
+		})
+	}
+}
+
+func TestRunVerifyWithTolerance(t *testing.T) {
+	in, _ := save(t, giftest.ByName("full-256-palette"))
+	stdout, _ := runCommand(t, 0, "-verify", "-lossy-transparency-tolerance", "8", in)
+	if !strings.Contains(stdout, "of the 8 allowed") {
+		t.Errorf("the report does not give the tolerance:\n%s", stdout)
+	}
+}
+
+func TestRunArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string // in stderr
+	}{
+		{"help", []string{"-h"}, 0, "Usage: gifopt"},
+		{"no files", nil, 1, "Usage: gifopt"},
+		{"one output for two files", []string{"-o", "x.gif", "a.gif", "b.gif"}, 1, "multiple input files"},
+		{"unknown level", []string{"-O", "9", "a.gif"}, 1, "unknown optimization level 9"},
+		{"unknown flag", []string{"-nope", "a.gif"}, 2, "-nope"},
+		{"bad value", []string{"-O", "fast", "a.gif"}, 2, "invalid value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr := runCommand(t, tc.code, tc.args...)
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("stderr lacks %q: %q", tc.want, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("unexpected stdout output: %q", stdout)
+			}
+		})
 	}
 }
