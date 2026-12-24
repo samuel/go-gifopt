@@ -150,8 +150,6 @@ func Optimize(g *gif.GIF, cfg Config) error {
 	// the animation shows.
 	w, h := gifcanvas.Size(g)
 	g.Config.Width, g.Config.Height = w, h
-	setGlobalPalette(g)
-	g.BackgroundIndex = paletteIndexOf(g, background)
 
 	// The disposal slice must match the frame count on every return path below, or
 	// encoders reject the result.
@@ -161,10 +159,21 @@ func Optimize(g *gif.GIF, cfg Config) error {
 	}
 	g.Disposal = disposal
 
-	if len(g.Image) == 1 {
-		return nil
+	if len(g.Image) > 1 {
+		if err := rebuildFrames(g, cfg, colorTransparent); err != nil {
+			return err
+		}
 	}
 
+	// Last, because the steps above change palettes and drop frames.
+	setGlobalPalette(g)
+	g.BackgroundIndex = paletteIndexOf(g, background)
+	return nil
+}
+
+// rebuildFrames replaces g's frames with a chain of deltas, or leaves them as they are
+// if the animation cannot be expressed that way. g.Disposal must be normalized.
+func rebuildFrames(g *gif.GIF, cfg Config, colorTransparent color.Color) error {
 	// Must run before rendering, since LossyForceTransparentColor rewrites pixel
 	// colors.
 	transparent := chooseTransparentColors(g, cfg, colorTransparent)
@@ -172,10 +181,10 @@ func Optimize(g *gif.GIF, cfg Config) error {
 	images, outDelays, outDisposal, err := deltaChain(chain{
 		frames:      g.Image,
 		delays:      g.Delay,
-		disposal:    disposal,
+		disposal:    g.Disposal,
 		transparent: transparent,
-		width:       w,
-		height:      h,
+		width:       g.Config.Width,
+		height:      g.Config.Height,
 		cfg:         cfg,
 	})
 	if err != nil {
@@ -252,16 +261,88 @@ func paletteIndexOf(g *gif.GIF, c color.Color) byte {
 	return 0
 }
 
-// setGlobalPalette points g.Config.ColorModel at the shared palette when every
-// frame uses the same one, and clears it otherwise.
-func setGlobalPalette(g *gif.GIF) {
-	for _, im := range g.Image[1:] {
-		if !paletteEqual(g.Image[0].Palette, im.Palette) {
-			g.Config.ColorModel = nil
-			return
+// samePalette reports whether every image has the same palette.
+func samePalette(ims []*image.Paletted) bool {
+	for _, im := range ims[1:] {
+		if !paletteEqual(ims[0].Palette, im.Palette) {
+			return false
 		}
 	}
-	g.Config.ColorModel = g.Image[0].Palette
+	return true
+}
+
+// setGlobalPalette sets g.Config.ColorModel to the palette that saves the most bytes as
+// the global color table, or clears it when no two frames can share one.
+func setGlobalPalette(g *gif.GIF) {
+	if samePalette(g.Image) {
+		g.Config.ColorModel = g.Image[0].Palette
+		return
+	}
+
+	var tables []*sharedTable
+	for _, im := range g.Image {
+		if len(im.Palette) > 256 {
+			continue // cannot be encoded
+		}
+		transparent := findTransparentColor(im.Palette)
+		added := false
+		for _, t := range tables {
+			if added = t.add(im.Palette, transparent); added {
+				break
+			}
+		}
+		if !added {
+			t := &sharedTable{}
+			t.add(im.Palette, transparent)
+			tables = append(tables, t)
+		}
+	}
+
+	g.Config.ColorModel = nil
+	best := 0
+	for _, t := range tables {
+		if saved := t.localSize - paddedPaletteLen(len(t.palette)); saved > best {
+			best = saved
+			g.Config.ColorModel = t.palette
+		}
+	}
+}
+
+// sharedTable is a color table that several frames can use in place of their own.
+//
+// A frame's transparent entry is never drawn, so encoders let it differ from the global
+// table. Frames that each made a different entry of one palette transparent can
+// therefore still share that palette.
+type sharedTable struct {
+	palette color.Palette
+	// open marks entries that are transparent in every frame added so far, and so can
+	// still take a color.
+	open [256]bool
+	// localSize is how many entries the added frames' own tables would take in total.
+	localSize int
+}
+
+// add merges pal into the table, or reports false and leaves the table alone when an
+// entry conflicts. transparent is pal's transparent entry, or -1. An encoder accepts a
+// frame whose palette is a prefix of the table.
+func (t *sharedTable) add(pal color.Palette, transparent int) bool {
+	for i, c := range pal[:min(len(pal), len(t.palette))] {
+		if i != transparent && !t.open[i] && !colorEqual(c, t.palette[i]) {
+			return false
+		}
+	}
+	for i, c := range pal {
+		switch {
+		case i >= len(t.palette):
+			t.palette = append(t.palette, c)
+			t.open[i] = i == transparent
+		case t.open[i] && i != transparent:
+			t.palette[i] = c
+			t.open[i] = false
+		}
+	}
+	t.localSize += paddedPaletteLen(len(pal))
+	return true
 }
 
 // chooseTransparentColors picks the palette index each frame uses for transparency,
@@ -278,7 +359,7 @@ func chooseTransparentColors(g *gif.GIF, cfg Config, colorTransparent color.Colo
 		transparent[i] = -1
 	}
 
-	if g.Config.ColorModel != nil {
+	if samePalette(g.Image) {
 		// With a shared palette, every frame uses the same index.
 		tc := findTransparentColor(g.Image[0].Palette)
 		if tc < 0 {
@@ -287,7 +368,6 @@ func chooseTransparentColors(g *gif.GIF, cfg Config, colorTransparent color.Colo
 				for _, im := range g.Image {
 					im.Palette = pal
 				}
-				g.Config.ColorModel = pal
 			}
 		}
 		if tc >= 0 {
@@ -302,8 +382,7 @@ func chooseTransparentColors(g *gif.GIF, cfg Config, colorTransparent color.Colo
 		}
 	}
 
-	// Any frame still without an index needs its own modified palette, so there is
-	// no longer a global one.
+	// Any frame still without an index needs its own modified palette.
 	for i, im := range g.Image {
 		if transparent[i] >= 0 {
 			continue
@@ -326,7 +405,6 @@ func chooseTransparentColors(g *gif.GIF, cfg Config, colorTransparent color.Colo
 		if tc < 0 {
 			continue
 		}
-		g.Config.ColorModel = nil
 		// The palette may be shared with other frames, so copy it first.
 		pal := append(color.Palette(nil), im.Palette...)
 		im.Palette = paletteWithTransparentEntry(pal, tc, colorTransparent)

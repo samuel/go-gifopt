@@ -228,6 +228,33 @@ func Fixtures() []Fixture {
 			},
 		},
 		{
+			Name: "one-frame-with-own-palette",
+			Why:  "a full global palette shared by every frame but one, so one frame's local table must not cost every frame its own",
+			GIF: func() *gif.GIF {
+				const n = 16
+				global, local := make(color.Palette, 256), make(color.Palette, 256)
+				for i := range global {
+					global[i] = color.RGBA{R: uint8(i), A: 0xFF}
+					local[i] = color.RGBA{G: uint8(i), B: 1, A: 0xFF}
+				}
+				var ims []*image.Paletted
+				for f := range 8 {
+					pal := global
+					if f == 4 {
+						pal = local
+					}
+					im := image.NewPaletted(image.Rect(0, 0, n, n), pal)
+					for i := range im.Pix {
+						im.Pix[i] = byte(i/2 + f*9)
+					}
+					ims = append(ims, im)
+				}
+				g := animation(ims, []int{5, 5, 5, 5, 5, 5, 5, 5}, nil, global)
+				g.Config.Width, g.Config.Height = n, n
+				return g
+			},
+		},
+		{
 			Name: "zero-delays",
 			Why:  "every delay is zero, so no state has a nonzero duration",
 			GIF: func() *gif.GIF {

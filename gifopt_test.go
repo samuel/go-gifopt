@@ -152,3 +152,23 @@ func TestOptimizeNeverGrows(t *testing.T) {
 		t.Errorf("got %d bytes, want the %d-byte input unchanged", out.Len(), in.Len())
 	}
 }
+
+func TestOptimizeKeepsSharedColorTable(t *testing.T) {
+	for _, f := range giftest.Fixtures() {
+		if f.Name != "one-frame-with-own-palette" {
+			continue
+		}
+		var before, after bytes.Buffer
+		if err := gifenc.EncodeAll(&before, f.GIF(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := gifopt.OptimizeGIF(&after, f.GIF(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if after.Len() > before.Len() {
+			t.Errorf("optimizing grew the GIF from %d to %d bytes", before.Len(), after.Len())
+		}
+		return
+	}
+	t.Fatal("fixture not found")
+}

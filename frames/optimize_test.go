@@ -1350,3 +1350,63 @@ func TestOptimizeToleranceKeepsStateAlreadyOnCanvas(t *testing.T) {
 		}
 	}
 }
+
+func TestSetGlobalPalette(t *testing.T) {
+	frame := func(pal ...color.Color) *image.Paletted {
+		return image.NewPaletted(image.Rect(0, 0, 1, 1), pal)
+	}
+	none := tTransparent
+	for _, tc := range []struct {
+		name   string
+		images []*image.Paletted
+		want   color.Palette
+	}{
+		{
+			"one palette",
+			[]*image.Paletted{frame(tRed, tGreen), frame(tRed, tGreen)},
+			color.Palette{tRed, tGreen},
+		},
+		{
+			"most frames share one",
+			[]*image.Paletted{frame(tBlue, tRed), frame(tRed, tGreen), frame(tRed, tGreen)},
+			color.Palette{tRed, tGreen},
+		},
+		{
+			"a different transparent entry in each frame",
+			[]*image.Paletted{frame(none, tGreen, tBlue), frame(tRed, none, tBlue), frame(tRed, tGreen, none)},
+			color.Palette{tRed, tGreen, tBlue},
+		},
+		{
+			"a shorter palette is a prefix",
+			[]*image.Paletted{frame(tRed, tGreen), frame(tRed, tGreen, tBlue)},
+			color.Palette{tRed, tGreen, tBlue},
+		},
+		{
+			"fewer frames but larger tables",
+			[]*image.Paletted{
+				frame(tBlue, tRed), frame(tBlue, tRed), frame(tBlue, tRed),
+				frame(tRed, tGreen, tBlue, none, tRed), frame(tRed, tGreen, tBlue, none, tRed),
+			},
+			color.Palette{tRed, tGreen, tBlue, none, tRed},
+		},
+		{
+			"nothing to share",
+			[]*image.Paletted{frame(tRed, tGreen), frame(tGreen, tBlue)},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &gif.GIF{Image: tc.images, Config: image.Config{ColorModel: testPalette()}}
+			setGlobalPalette(g)
+			if tc.want == nil {
+				if g.Config.ColorModel != nil {
+					t.Errorf("got %v, want no global palette", g.Config.ColorModel)
+				}
+				return
+			}
+			if got, ok := g.Config.ColorModel.(color.Palette); !ok || !paletteEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", g.Config.ColorModel, tc.want)
+			}
+		})
+	}
+}
