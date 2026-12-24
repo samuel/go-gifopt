@@ -68,7 +68,8 @@ The guarantee is checked, not assumed, in two places:
   as they were instead of approximating them.
 - **In the tests.** `frames/visual_test.go` optimizes every test fixture and every GIF
   in `frames/testdata/` under six configurations. Each result is encoded, decoded, and
-  compared to the input by what it renders. Both encoders are also tested on their own, so
+  compared to the input by what it renders. `frames/fuzz_test.go` does the same with
+  thousands of random GIFs, and can search for more as a Go fuzz target. Both encoders are also tested on their own, so
   a failure points to either the optimizer or the encoder.
 
 Two settings can change pixels. Both are off by default, and both have "Lossy" in
