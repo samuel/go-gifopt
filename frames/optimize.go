@@ -96,7 +96,7 @@ func Scale(g *gif.GIF, multiplier int) {
 // Optimize rewrites an animated GIF in place to be smaller without changing what it
 // renders. Duplicate palette entries are merged, a single global palette is used
 // where the colors fit, frames that render identically are collapsed into one with
-// their delays summed, and what is left is rewritten as a chain of deltas: each
+// their delays summed where that plays the same, and what is left is rewritten as a chain of deltas: each
 // output frame paints only the pixels that differ from what the frames before it
 // left on the canvas.
 //
@@ -121,6 +121,7 @@ func Optimize(g *gif.GIF, cfg Config) error {
 		}
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)
+	unshareImages(g)
 	clipToScreen(g)
 
 	// Match the transparent entry's color type to the rest of the palette so direct
@@ -187,6 +188,26 @@ func Optimize(g *gif.GIF, cfg Config) error {
 	}
 	g.Image, g.Delay, g.Disposal = images, outDelays, outDisposal
 	return nil
+}
+
+// unshareImages copies every image that uses the same pixel storage as an earlier one,
+// such as one image used for several frames, so each frame's pixels can be rewritten
+// on their own.
+func unshareImages(g *gif.GIF) {
+	seen := make(map[*byte]bool, len(g.Image))
+	for i, im := range g.Image {
+		pix := im.Pix[:cap(im.Pix)]
+		if len(pix) == 0 {
+			continue
+		}
+		// Slices of one array, as SubImage returns, all extend to the same last byte.
+		last := &pix[len(pix)-1]
+		if seen[last] {
+			g.Image[i] = clonePalettedImage(im)
+			continue
+		}
+		seen[last] = true
+	}
 }
 
 // clipToScreen crops every frame to the part at non-negative coordinates. The canvas

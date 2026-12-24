@@ -180,7 +180,8 @@ maxXLoop:
 }
 
 // dedupeImagePalette replaces duplicate palette entries with removedColor and points
-// their pixels at the first occurrence.
+// their pixels at the first occurrence. Every transparent pixel is pointed at the first
+// transparent entry of the result, because a GIF frame can declare only one.
 //
 // The palette is replaced rather than modified in place: gif.DecodeAll gives every
 // frame the same global color table slice, so editing it would change other frames.
@@ -201,9 +202,6 @@ func dedupeImagePalette(im *image.Paletted, removedColor color.Color) {
 			}
 		}
 	}
-	if !duplicates {
-		return
-	}
 
 	pal := append(color.Palette(nil), im.Palette...)
 	for i := range pal {
@@ -211,6 +209,18 @@ func dedupeImagePalette(im *image.Paletted, removedColor color.Color) {
 			pal[i] = removedColor
 		}
 	}
+	if tc := findTransparentColor(pal); tc >= 0 {
+		for i, c := range im.Palette {
+			if i != tc && isColorTransparent(c) {
+				remap[i] = byte(tc)
+				duplicates = true
+			}
+		}
+	}
+	if !duplicates {
+		return
+	}
+
 	im.Palette = pal
 	for k, v := range im.Pix {
 		im.Pix[k] = remap[v]
@@ -330,6 +340,10 @@ func matchImagePalettes(ims []*image.Paletted, unusedColor color.Color) {
 		for j, c := range im.Palette {
 			if j >= 256 || counts[j] == 0 {
 				continue
+			}
+			if isColorTransparent(c) {
+				// One entry for all of them, whatever their color type.
+				c = unusedColor
 			}
 			k, ok := colorMap[c]
 			if !ok {

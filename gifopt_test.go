@@ -123,3 +123,32 @@ func TestLevels(t *testing.T) {
 		}
 	})
 }
+
+func TestOptimizeNeverGrows(t *testing.T) {
+	g := giftest.Noise()
+	var in bytes.Buffer
+	if err := gifopt.OptimizeGIF(&in, g, &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+		t.Fatal(err)
+	}
+	fast := &gifopt.Options{Level: gifopt.LevelFast}
+
+	g, err := gif.DecodeAll(bytes.NewReader(in.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reencoded bytes.Buffer
+	if err := gifopt.OptimizeGIF(&reencoded, g, fast); err != nil {
+		t.Fatal(err)
+	}
+	if reencoded.Len() <= in.Len() {
+		t.Fatalf("fixture is wrong: the fast level writes %d bytes, not more than %d", reencoded.Len(), in.Len())
+	}
+
+	var out bytes.Buffer
+	if err := gifopt.Optimize(&out, bytes.NewReader(in.Bytes()), fast); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), in.Bytes()) {
+		t.Errorf("got %d bytes, want the %d-byte input unchanged", out.Len(), in.Len())
+	}
+}

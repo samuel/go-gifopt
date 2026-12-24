@@ -112,3 +112,40 @@ func TestEncodeAll_matchesStdlib(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeAll_severalTransparentEntries(t *testing.T) {
+	pal := color.Palette{
+		color.RGBA{R: 255, A: 255},
+		color.RGBA{},
+		color.NRGBA{G: 255},
+	}
+	im := image.NewPaletted(image.Rect(0, 0, 3, 1), pal)
+	copy(im.Pix, []byte{0, 1, 2})
+
+	var buf bytes.Buffer
+	if err := gifenc.EncodeAll(&buf, &stdgif.GIF{Image: []*image.Paletted{im}, Delay: []int{0}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stdgif.DecodeAll(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for x, wantAlpha := range []uint32{0xFFFF, 0, 0} {
+		if _, _, _, a := out.Image[0].At(x, 0).RGBA(); a != wantAlpha {
+			t.Errorf("pixel %d: alpha %#x, want %#x", x, a, wantAlpha)
+		}
+	}
+	if !bytes.Equal(im.Pix, []byte{0, 1, 2}) {
+		t.Errorf("the input image was modified: %v", im.Pix)
+	}
+}
+
+func TestEncodeAll_rejectsBadDelay(t *testing.T) {
+	for _, delay := range []int{-1, 65536} {
+		g := makeTestGIF()
+		g.Delay[1] = delay
+		if err := gifenc.EncodeAll(&bytes.Buffer{}, g, nil); err == nil {
+			t.Errorf("delay %d was accepted", delay)
+		}
+	}
+}

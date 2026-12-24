@@ -18,6 +18,7 @@
 //   - DisposalBackground clears the frame's rectangle to transparent.
 //   - DisposalPrevious restores the canvas to its state before the frame.
 //   - DisposalNone and the unspecified value (0) leave the canvas as it is.
+//   - A delay of 0 or 1 is played as BrowserDelay describes.
 package gifcanvas
 
 import (
@@ -258,6 +259,15 @@ func Disposal(g *gif.GIF, i int) byte {
 	default:
 		return gif.DisposalNone
 	}
+}
+
+// BrowserDelay returns how long browsers show a frame with the given delay, in
+// hundredths of a second: delays of 0 and 1 are played as 10, others as stored.
+func BrowserDelay(delay int) int {
+	if delay <= 1 {
+		return 10
+	}
+	return delay
 }
 
 // RenderFrames composites every frame of g in order, honoring disposal methods and

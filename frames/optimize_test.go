@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/gif"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -442,7 +443,7 @@ func TestFillerFrame(t *testing.T) {
 
 	t.Run("repaints a color already on screen", func(t *testing.T) {
 		target := canvasOf(2, 2, paletted(image.Rect(1, 1, 2, 2), pal, 1))
-		frame, ok := fillerFrame(target, newPaletteIndex(pal, 3))
+		frame, ok := fillerFrame(target, target, newPaletteIndex(pal, 3))
 		if !ok {
 			t.Fatal("fillerFrame reported failure")
 		}
@@ -455,7 +456,7 @@ func TestFillerFrame(t *testing.T) {
 	})
 
 	t.Run("falls back to a transparent pixel on a blank canvas", func(t *testing.T) {
-		frame, ok := fillerFrame(gifcanvas.New(2, 2), newPaletteIndex(pal, 3))
+		frame, ok := fillerFrame(gifcanvas.New(2, 2), gifcanvas.New(2, 2), newPaletteIndex(pal, 3))
 		if !ok {
 			t.Fatal("fillerFrame reported failure")
 		}
@@ -465,7 +466,7 @@ func TestFillerFrame(t *testing.T) {
 	})
 
 	t.Run("fails when nothing neutral can be emitted", func(t *testing.T) {
-		if _, ok := fillerFrame(gifcanvas.New(2, 2), newPaletteIndex(pal, -1)); ok {
+		if _, ok := fillerFrame(gifcanvas.New(2, 2), gifcanvas.New(2, 2), newPaletteIndex(pal, -1)); ok {
 			t.Error("ok = true with a blank canvas and no transparent slot")
 		}
 	})
@@ -1225,5 +1226,127 @@ func TestOptimizeClipsFramesToScreen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDedupeImagePaletteKeepsOneTransparentEntry(t *testing.T) {
+	// Freeing entry 1 makes it the first transparent entry, so pixels using entry 3 have
+	// to move there: a frame can declare only one.
+	pal := color.Palette{tRed, tRed, tBlue, tTransparent}
+	im := paletted(image.Rect(0, 0, 2, 2), pal, 0, 1, 2, 3)
+
+	dedupeImagePalette(im, tTransparent)
+
+	if want := []byte{0, 0, 2, 1}; !bytes.Equal(im.Pix, want) {
+		t.Errorf("pixels: got %v, want %v", im.Pix, want)
+	}
+}
+
+func TestCanMergeDelays(t *testing.T) {
+	for _, tc := range []struct {
+		a, b int
+		want bool
+	}{
+		{2, 2, true},
+		{5, 7, true},
+		{0, 0, false},
+		{1, 1, false},
+		{1, 9, false},
+		{10, 0, false},
+		{maxDelay - 2, 2, true},
+		{maxDelay - 1, 2, false},
+	} {
+		if got := canMergeDelays(tc.a, tc.b); got != tc.want {
+			t.Errorf("canMergeDelays(%d, %d) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestOptimizeToleranceKeepsStates(t *testing.T) {
+	// Noise in colors within the tolerance of each other, so a whole frame can be left
+	// unpainted. The first pixel never changes. The frame order repeats one frame, which
+	// must stay merged, and returns to an earlier one.
+	pal := color.Palette{color.RGBA{R: 9, G: 9, B: 9, A: 0xFF}}
+	for i := range 16 {
+		pal = append(pal, color.RGBA{R: uint8(100 + i%4), G: uint8(50 + i/4), A: 0xFF})
+	}
+	const size = 64
+	build := func() *gif.GIF {
+		rnd := rand.New(rand.NewPCG(1, 2))
+		var noise []*image.Paletted
+		for range 2 {
+			im := image.NewPaletted(image.Rect(0, 0, size, size), pal)
+			for i := range im.Pix[1:] {
+				im.Pix[i+1] = byte(1 + rnd.IntN(16))
+			}
+			noise = append(noise, im)
+		}
+		a, b := noise[0], noise[1]
+		return testGIF([]*image.Paletted{a, b, b, a}, []int{5, 6, 7, 8}, size, size)
+	}
+
+	for _, cfg := range []Config{
+		{LossyTransparencyTolerance: 4},
+		{LossyTransparencyTolerance: 4, DisableFrameCompressibilityCheck: true},
+	} {
+		reference, subject := build(), build()
+		if err := Optimize(subject, cfg); err != nil {
+			t.Fatal(err)
+		}
+		res := gifdiff.Compare(reference, subject)
+		if res.StatesA != res.StatesB {
+			t.Errorf("%+v: states %d vs %d", cfg, res.StatesA, res.StatesB)
+		}
+		for _, d := range res.Diffs {
+			if d.TimingDiffers() || d.MaxDelta > cfg.LossyTransparencyTolerance {
+				t.Errorf("%+v: state %d: off by %d, shown for %dcs vs %dcs",
+					cfg, d.Index, d.MaxDelta, d.DelayA, d.DelayB)
+			}
+		}
+	}
+}
+
+func TestOptimizeToleranceKeepsStateAlreadyOnCanvas(t *testing.T) {
+	// The second frame moves one pixel past the tolerance and leaves the rest showing the
+	// first frame. The third frame is exactly that mix.
+	const size = 32
+	pal := color.Palette{
+		color.RGBA{R: 100, A: 0xFF},
+		color.RGBA{R: 102, A: 0xFF},
+		color.RGBA{R: 200, A: 0xFF},
+		color.RGBA{G: 100, A: 0xFF},
+		color.RGBA{G: 102, A: 0xFF},
+		tTransparent,
+	}
+	build := func() *gif.GIF {
+		var ims []*image.Paletted
+		for f := range 3 {
+			im := image.NewPaletted(image.Rect(0, 0, size, size), pal)
+			for i := range im.Pix {
+				im.Pix[i] = byte(i * i / 7 % 2 * 3)
+				if f == 1 {
+					im.Pix[i]++
+				}
+			}
+			if f > 0 {
+				im.Pix[size*size/2] = 2
+			}
+			ims = append(ims, im)
+		}
+		return testGIF(ims, []int{5, 6, 7}, size, size)
+	}
+
+	reference, subject := build(), build()
+	if err := Optimize(subject, Config{LossyTransparencyTolerance: 4}); err != nil {
+		t.Fatal(err)
+	}
+	res := gifdiff.Compare(reference, subject)
+	if res.StatesA != res.StatesB {
+		t.Errorf("states %d vs %d", res.StatesA, res.StatesB)
+	}
+	for _, d := range res.Diffs {
+		if d.TimingDiffers() || d.MaxDelta > 4 {
+			t.Errorf("state %d: off by %d, shown for %dcs vs %dcs", d.Index, d.MaxDelta, d.DelayA, d.DelayB)
+		}
 	}
 }

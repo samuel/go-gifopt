@@ -25,6 +25,9 @@ type State struct {
 	// Delay is how long the state is displayed, in hundredths of a second,
 	// summed over every source frame coalesced into it.
 	Delay int
+	// BrowserDelay is how long browsers display the state. It is longer than Delay
+	// when a source frame has a delay of 0 or 1, which browsers play as 10.
+	BrowserDelay int
 	// Frames are the indices of the source frames coalesced into this state.
 	Frames []int
 }
@@ -44,10 +47,16 @@ func Render(g *gif.GIF) []State {
 		if prev != nil && prev.Equal(c) {
 			last := &states[len(states)-1]
 			last.Delay += delay
+			last.BrowserDelay += gifcanvas.BrowserDelay(delay)
 			last.Frames = append(last.Frames, i)
 			continue
 		}
-		states = append(states, State{Canvas: c.RGBA, Delay: delay, Frames: []int{i}})
+		states = append(states, State{
+			Canvas:       c.RGBA,
+			Delay:        delay,
+			BrowserDelay: gifcanvas.BrowserDelay(delay),
+			Frames:       []int{i},
+		})
 		prev = c
 	}
 
@@ -77,8 +86,24 @@ type StateDiff struct {
 	MaxDelta int
 	// DelayA and DelayB are the durations of the state in each GIF.
 	DelayA, DelayB int
+	// BrowserDelayA and BrowserDelayB are how long browsers show the state.
+	BrowserDelayA, BrowserDelayB int
 	// FramesA and FramesB are the source frame indices behind each state.
 	FramesA, FramesB []int
+}
+
+// TimingDiffers reports whether the state is shown for a different time in each GIF,
+// either as stored or as browsers play it.
+func (d StateDiff) TimingDiffers() bool {
+	return d.DelayA != d.DelayB || d.BrowserDelayA != d.BrowserDelayB
+}
+
+// timing describes how long the state is shown in each GIF.
+func (d StateDiff) timing() string {
+	if d.DelayA == d.DelayB && d.BrowserDelayA != d.BrowserDelayB {
+		return fmt.Sprintf("shown for %dcs vs %dcs in browsers", d.BrowserDelayA, d.BrowserDelayB)
+	}
+	return fmt.Sprintf("shown for %dcs vs %dcs", d.DelayA, d.DelayB)
 }
 
 // Result is the outcome of comparing two GIFs.
@@ -118,18 +143,18 @@ func (r Result) VisualMessages() []string {
 	}
 	for _, d := range r.Diffs {
 		switch {
-		case d.DiffPixels > 0 && d.DelayA != d.DelayB:
+		case d.DiffPixels > 0 && d.TimingDiffers():
 			msgs = append(msgs, fmt.Sprintf(
-				"state %d: %d differing pixel(s), up to %d per channel, shown for %dcs vs %dcs (source frames %v vs %v)",
-				d.Index, d.DiffPixels, d.MaxDelta, d.DelayA, d.DelayB, d.FramesA, d.FramesB))
+				"state %d: %d differing pixel(s), up to %d per channel, %s (source frames %v vs %v)",
+				d.Index, d.DiffPixels, d.MaxDelta, d.timing(), d.FramesA, d.FramesB))
 		case d.DiffPixels > 0:
 			msgs = append(msgs, fmt.Sprintf(
 				"state %d: %d differing pixel(s), up to %d per channel (source frames %v vs %v)",
 				d.Index, d.DiffPixels, d.MaxDelta, d.FramesA, d.FramesB))
 		default:
 			msgs = append(msgs, fmt.Sprintf(
-				"state %d: shown for %dcs vs %dcs (source frames %v vs %v)",
-				d.Index, d.DelayA, d.DelayB, d.FramesA, d.FramesB))
+				"state %d: %s (source frames %v vs %v)",
+				d.Index, d.timing(), d.FramesA, d.FramesB))
 		}
 	}
 	return msgs
@@ -177,17 +202,19 @@ func Compare(a, b *gif.GIF) Result {
 		ca := &gifcanvas.Canvas{RGBA: sa.Canvas}
 		cb := &gifcanvas.Canvas{RGBA: sb.Canvas}
 		diffPx := ca.CountDiff(cb)
-		if diffPx == 0 && sa.Delay == sb.Delay {
+		if diffPx == 0 && sa.Delay == sb.Delay && sa.BrowserDelay == sb.BrowserDelay {
 			continue
 		}
 		res.Diffs = append(res.Diffs, StateDiff{
-			Index:      i,
-			DiffPixels: diffPx,
-			MaxDelta:   ca.MaxChannelDiff(cb),
-			DelayA:     sa.Delay,
-			DelayB:     sb.Delay,
-			FramesA:    sa.Frames,
-			FramesB:    sb.Frames,
+			Index:         i,
+			DiffPixels:    diffPx,
+			MaxDelta:      ca.MaxChannelDiff(cb),
+			DelayA:        sa.Delay,
+			DelayB:        sb.Delay,
+			BrowserDelayA: sa.BrowserDelay,
+			BrowserDelayB: sb.BrowserDelay,
+			FramesA:       sa.Frames,
+			FramesB:       sb.Frames,
 		})
 	}
 

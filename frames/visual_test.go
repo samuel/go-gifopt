@@ -329,7 +329,7 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 					}
 					worst := 0
 					for _, d := range res.Diffs {
-						if d.DelayA != d.DelayB {
+						if d.TimingDiffers() {
 							fail("tolerance changed timing: state %d shown for %dcs vs %dcs",
 								d.Index, d.DelayA, d.DelayB)
 						}
@@ -355,7 +355,7 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 					}
 					worst := 0
 					for _, d := range res.Diffs {
-						if d.DelayA != d.DelayB {
+						if d.TimingDiffers() {
 							fail("lossy setting changed timing: state %d shown for %dcs vs %dcs",
 								d.Index, d.DelayA, d.DelayB)
 						}

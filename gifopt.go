@@ -7,6 +7,7 @@
 package gifopt
 
 import (
+	"bytes"
 	"fmt"
 	"image/gif"
 	"io"
@@ -92,17 +93,33 @@ func withSearch(opts gifenc.LZWOptions, positions int, nonGreedy bool) gifenc.LZ
 }
 
 // Optimize decodes a GIF from r and writes a smaller one that renders the same to w.
-// A nil opts uses the defaults.
+// If the result would not be smaller, it writes the input unchanged. A nil opts uses the
+// defaults.
+//
+// It reads r to the end and holds both files in memory.
 func Optimize(w io.Writer, r io.Reader, opts *Options) error {
-	g, err := gif.DecodeAll(r)
+	in, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("gifopt: reading: %w", err)
+	}
+	g, err := gif.DecodeAll(bytes.NewReader(in))
 	if err != nil {
 		return fmt.Errorf("gifopt: decoding: %w", err)
 	}
-	return OptimizeGIF(w, g, opts)
+	var out bytes.Buffer
+	if err := OptimizeGIF(&out, g, opts); err != nil {
+		return err
+	}
+	result := out.Bytes()
+	if len(result) >= len(in) {
+		result = in
+	}
+	_, err = w.Write(result)
+	return err
 }
 
 // OptimizeGIF is Optimize for a GIF that is already decoded. It rewrites g's frames
-// in place.
+// in place, and writes the result whatever its size.
 func OptimizeGIF(w io.Writer, g *gif.GIF, opts *Options) error {
 	var o Options
 	if opts != nil {

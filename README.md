@@ -15,6 +15,10 @@ err := gifopt.Optimize(output, input, nil) // io.Writer, io.Reader, *gifopt.Opti
 enables the lossy settings, and controls concurrency and progress reporting.
 `OptimizeGIF` does the same for a `*gif.GIF` that is already decoded.
 
+If the result would not be smaller than the input, `Optimize` and the `gifopt` command
+write the input unchanged. `OptimizeGIF` has no original file to fall back to, so it
+always writes its result.
+
 Optimization happens in two independent steps, and each can be used on its own:
 
 - **Frame optimization** rewrites the frames so each one stores only what changed:
@@ -142,6 +146,9 @@ what a GIF looks like:
   each GIF pixel is either transparent or not.
 - `DisposalBackground` clears the frame's rectangle to transparent.
 - `DisposalPrevious` restores the canvas to how it was before the frame was drawn.
+- A delay of 0 or 1 is played as 10 hundredths of a second, as browsers do. Identical
+  frames are merged only when the merged frame plays for the same time, so frames with
+  these delays are kept.
 
 Input GIFs may use any of these disposal methods. The output only uses `DisposalNone`
 and `DisposalBackground`.

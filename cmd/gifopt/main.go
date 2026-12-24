@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"image/gif"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -179,7 +180,7 @@ func main() {
 			base := strings.TrimSuffix(inputPath, ext)
 			outPath = base + "_opt" + ext
 		}
-		if err := processFile(inputPath, outPath, animCfg, lzwOpts, *concurrency, *verify, optimizeFrames); err != nil {
+		if err := processFile(os.Stdout, os.Stderr, inputPath, outPath, animCfg, lzwOpts, *concurrency, *verify, optimizeFrames); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			exitCode = 1
 		}
@@ -187,8 +188,18 @@ func main() {
 	os.Exit(exitCode)
 }
 
-func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifenc.LZWOptions, concurrency int, verify, optimizeFrames bool) error {
-	fmt.Printf("Input:  %s\n", inputPath)
+// processFile optimizes one file. It writes its report to stdout, or to stderr when
+// outPath is "-" and the GIF itself goes to stdout.
+func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg frames.Config, lzwOpts gifenc.LZWOptions, concurrency int, verify, optimizeFrames bool) error {
+	report := stdout
+	if outPath == "-" {
+		report = stderr
+	}
+	printf := func(format string, args ...any) {
+		fmt.Fprintf(report, format, args...) //nolint:errcheck // failing to report must not stop the output being written
+	}
+
+	printf("Input:  %s\n", inputPath)
 
 	inputData, err := os.ReadFile(inputPath)
 	if err != nil {
@@ -200,7 +211,7 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 	if err != nil {
 		return fmt.Errorf("decoding %s: %w", inputPath, err)
 	}
-	fmt.Printf("        %s  |  %d frame(s)  |  %dx%d\n",
+	printf("        %s  |  %d frame(s)  |  %dx%d\n",
 		fmtBytes(originalSize), len(g.Image), g.Config.Width, g.Config.Height)
 
 	// Decode a separate copy, since optimization modifies g in place.
@@ -212,7 +223,7 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 		}
 	}
 
-	fmt.Printf("\n[1/2] Frame optimization\n")
+	printf("\n[1/2] Frame optimization\n")
 
 	// Measure against the unoptimized frames written by the same encoder. The input
 	// file's size reflects whatever encoder produced it.
@@ -222,7 +233,7 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 	}
 
 	if !optimizeFrames {
-		fmt.Printf("      Skipped at this optimization level; the frames are re-encoded as they came in\n")
+		printf("      Skipped at this optimization level; the frames are re-encoded as they came in\n")
 	} else {
 		framesBefore := len(g.Image)
 		if err := frames.Optimize(g, animCfg); err != nil {
@@ -230,9 +241,9 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 		}
 		framesAfter := len(g.Image)
 		if dropped := framesBefore - framesAfter; dropped > 0 {
-			fmt.Printf("      Frames: %d → %d (%d dropped as redundant)\n", framesBefore, framesAfter, dropped)
+			printf("      Frames: %d → %d (%d dropped as redundant)\n", framesBefore, framesAfter, dropped)
 		} else {
-			fmt.Printf("      Frames: %d (none redundant)\n", framesAfter)
+			printf("      Frames: %d (none redundant)\n", framesAfter)
 		}
 	}
 
@@ -242,21 +253,21 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 	}
 	framesDelta := baselineSize - framesSize
 
-	fmt.Printf("      Size (standard LZW):  %s, from %s unoptimized\n",
+	printf("      Size (standard LZW):  %s, from %s unoptimized\n",
 		fmtBytes(framesSize), fmtBytes(baselineSize))
 	if framesDelta >= 0 {
-		fmt.Printf("      Saved by frame opt:   %s  (%s)\n",
+		printf("      Saved by frame opt:   %s  (%s)\n",
 			fmtBytes(framesDelta), fmtPct(framesDelta, baselineSize))
 	} else {
-		fmt.Printf("      Delta from frame opt: +%s  (%s — the frames compress worse this way)\n",
+		printf("      Delta from frame opt: +%s  (%s — the frames compress worse this way)\n",
 			fmtBytes(-framesDelta), fmtPct(-framesDelta, baselineSize))
 	}
 
 	workers := resolvedConcurrency(concurrency)
 	if workers == 1 {
-		fmt.Printf("\n[2/2] LZW optimization (sequential)\n")
+		printf("\n[2/2] LZW optimization (sequential)\n")
 	} else {
-		fmt.Printf("\n[2/2] LZW optimization (%d workers)\n", workers)
+		printf("\n[2/2] LZW optimization (%d workers)\n", workers)
 	}
 
 	nFrames := len(g.Image)
@@ -272,7 +283,7 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 			s := fmt.Sprintf("\r      Encoding: %d/%d frames  %3.1f%%   ", p.FramesDone, nFrames, pct)
 			if s != lastProgress {
 				lastProgress = s
-				fmt.Print(s)
+				printf("%s", s)
 			}
 		},
 	}
@@ -281,32 +292,32 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 	if err := gifenc.EncodeAll(&outBuf, g, &encOpts); err != nil {
 		return fmt.Errorf("LZW encoding: %w", err)
 	}
-	fmt.Printf("\r                                        \r") // clear progress line
+	printf("\r                                        \r") // clear progress line
 	finalSize := outBuf.Len()
 	lzwDelta := framesSize - finalSize
 
-	fmt.Printf("      Final size:             %s\n", fmtBytes(finalSize))
+	printf("      Final size:             %s\n", fmtBytes(finalSize))
 	if lzwDelta >= 0 {
-		fmt.Printf("      Saved by LZW opt:      %s  (%s of intermediate)\n",
+		printf("      Saved by LZW opt:      %s  (%s of intermediate)\n",
 			fmtBytes(lzwDelta), fmtPct(lzwDelta, framesSize))
 	} else {
-		fmt.Printf("      Delta from LZW opt:    +%s  (no LZW improvement achieved)\n",
+		printf("      Delta from LZW opt:    +%s  (no LZW improvement achieved)\n",
 			fmtBytes(-lzwDelta))
 	}
 
 	totalDelta := originalSize - finalSize
-	fmt.Printf("\n─────────────────────────────────────────\n")
-	fmt.Printf("  Original:    %s\n", fmtBytes(originalSize))
-	fmt.Printf("  Final:       %s\n", fmtBytes(finalSize))
+	printf("\n─────────────────────────────────────────\n")
+	printf("  Original:    %s\n", fmtBytes(originalSize))
+	printf("  Final:       %s\n", fmtBytes(finalSize))
 	if totalDelta >= 0 {
-		fmt.Printf("  Total saved: %s  (%s)\n", fmtBytes(totalDelta), fmtPct(totalDelta, originalSize))
+		printf("  Total saved: %s  (%s)\n", fmtBytes(totalDelta), fmtPct(totalDelta, originalSize))
 	} else {
-		fmt.Printf("  Total delta: +%s  (output is larger than input)\n", fmtBytes(-totalDelta))
+		printf("  Total delta: +%s  (output is larger than input)\n", fmtBytes(-totalDelta))
 	}
-	fmt.Printf("    frame opt: %s  (%s of the unoptimized baseline)\n",
+	printf("    frame opt: %s  (%s of the unoptimized baseline)\n",
 		fmtSignedBytes(framesDelta), fmtPct(framesDelta, baselineSize))
-	fmt.Printf("    LZW opt:   %s  (%s of intermediate)\n", fmtSignedBytes(lzwDelta), fmtPct(lzwDelta, framesSize))
-	fmt.Printf("─────────────────────────────────────────\n")
+	printf("    LZW opt:   %s  (%s of intermediate)\n", fmtSignedBytes(lzwDelta), fmtPct(lzwDelta, framesSize))
+	printf("─────────────────────────────────────────\n")
 
 	if verify {
 		out, err := gif.DecodeAll(bytes.NewReader(outBuf.Bytes()))
@@ -323,9 +334,9 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 			}
 			worst := 0
 			for _, d := range res.Diffs {
-				if d.DelayA != d.DelayB {
-					return fmt.Errorf("verifying: the tolerance changed the timing of state %d: %dcs vs %dcs",
-						d.Index, d.DelayA, d.DelayB)
+				if d.TimingDiffers() {
+					return fmt.Errorf("verifying: the tolerance changed the animation's timing:\n  %s",
+						strings.Join(res.VisualMessages(), "\n  "))
 				}
 				worst = max(worst, d.MaxDelta)
 			}
@@ -333,25 +344,31 @@ func processFile(inputPath, outPath string, animCfg frames.Config, lzwOpts gifen
 				return fmt.Errorf("verifying: a pixel is off by %d per channel, over the tolerance of %d",
 					worst, tol)
 			}
-			fmt.Printf("  Verified:    pixels off by up to %d of the %d allowed, structure and timing unchanged\n",
+			printf("  Verified:    pixels off by up to %d of the %d allowed, structure and timing unchanged\n",
 				worst, tol)
 		} else if res.HasVisualDiff() {
 			return fmt.Errorf("verifying: the result renders differently:\n  %s",
 				strings.Join(res.VisualMessages(), "\n  "))
 		} else {
-			fmt.Printf("  Verified:    no visual differences\n")
+			printf("  Verified:    no visual differences\n")
 		}
 	}
 
+	result := outBuf.Bytes()
+	if len(result) >= originalSize {
+		result = inputData
+		printf("  Kept the input file, because the result is not smaller\n")
+	}
+
 	if outPath == "-" {
-		if _, err := os.Stdout.Write(outBuf.Bytes()); err != nil {
+		if _, err := stdout.Write(result); err != nil {
 			return fmt.Errorf("writing to stdout: %w", err)
 		}
 	} else {
-		if err := os.WriteFile(outPath, outBuf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(outPath, result, 0o644); err != nil { //nolint:gosec // the CLI writes where it is told to
 			return fmt.Errorf("writing %s: %w", outPath, err)
 		}
-		fmt.Printf("Output: %s\n\n", outPath)
+		printf("Output: %s\n\n", outPath)
 	}
 	return nil
 }

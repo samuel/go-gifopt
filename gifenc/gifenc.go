@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/color/palette"
 	"image/draw"
 	"image/gif"
 	"io"
+	"math"
 	"math/bits"
 	"runtime"
 	"sync"
@@ -208,15 +210,33 @@ func prepareImageBlock(pm *image.Paletted, delay int, disposal byte, g *gif.GIF,
 	}
 	b := pm.Bounds()
 
+	// A frame can declare only one transparent index, so pixels using any other
+	// transparent entry are moved to it.
 	transparentIndex := -1
+	remap := false
+	var pixelMap [256]byte
+	for i := range pixelMap {
+		pixelMap[i] = byte(i)
+	}
 	for i, c := range pm.Palette {
 		if c == nil {
 			return preparedFrame{}, errors.New("gifenc: cannot encode color table with nil entries")
 		}
 		if _, _, _, a := c.RGBA(); a == 0 {
-			transparentIndex = i
-			break
+			if transparentIndex < 0 {
+				transparentIndex = i
+			} else if i < len(pixelMap) {
+				pixelMap[i] = byte(transparentIndex)
+				remap = true
+			}
 		}
+	}
+	if remap {
+		pix := bytes.Clone(gifpix.Pix(pm))
+		for i, v := range pix {
+			pix[i] = pixelMap[v]
+		}
+		pm = &image.Paletted{Pix: pix, Stride: b.Dx(), Rect: b, Palette: pm.Palette}
 	}
 
 	var buf [256]byte
@@ -355,9 +375,12 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 	// them, so a long animation is never held in memory all at once.
 	nFrames := len(g.Image)
 	bytesTotal := 0
-	for _, pm := range g.Image {
+	for i, pm := range g.Image {
 		if err := validateImageBlock(pm, &eg); err != nil {
 			return err
+		}
+		if d := g.Delay[i]; d < 0 || d > math.MaxUint16 {
+			return fmt.Errorf("gifenc: delay %d of image %d is out of range [0,%d]", d, i, math.MaxUint16)
 		}
 		b := pm.Bounds()
 		bytesTotal += b.Dx() * b.Dy()

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"math/rand/v2"
 )
 
 // Fixture is a named synthetic GIF together with the case it exercises.
@@ -85,6 +86,20 @@ func animation(images []*image.Paletted, delays []int, disposal []byte, global c
 	if global == nil {
 		g.Config.ColorModel = nil
 	}
+	return g
+}
+
+// Noise returns a one-frame GIF of random pixels, on which a thorough LZW search
+// compresses measurably better than a fast one.
+func Noise() *gif.GIF {
+	pal := basePalette()
+	rnd := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Test data needs a fixed seed.
+	im := image.NewPaletted(image.Rect(0, 0, 128, 128), pal)
+	for i := range im.Pix {
+		im.Pix[i] = byte(rnd.IntN(4))
+	}
+	g := animation([]*image.Paletted{im}, []int{0}, nil, pal)
+	g.Config.Width, g.Config.Height = 128, 128
 	return g
 }
 
@@ -255,6 +270,89 @@ func Fixtures() []Fixture {
 				}
 				// Frames cover 8x6 of a 16x12 logical screen.
 				return animation(ims, []int{10, 10, 10}, nil, pal)
+			},
+		},
+		{
+			Name: "identical-frames-short-delays",
+			Why:  "identical frames with delays of 0 and 1, which browsers play as 10, so merging them would play faster",
+			GIF: func() *gif.GIF {
+				pal := basePalette()
+				var ims []*image.Paletted
+				for i := range 6 {
+					im := filled(image.Rect(0, 0, fw, fh), pal, 0)
+					rectIn(im, image.Rect(3, 3, 9, 9), byte(1+i/3))
+					ims = append(ims, im)
+				}
+				return animation(ims, []int{1, 1, 5, 0, 0, 10}, nil, pal)
+			},
+		},
+		{
+			Name: "identical-frames-long-delays",
+			Why:  "identical frames whose delays add up to more than a frame can store",
+			GIF: func() *gif.GIF {
+				pal := basePalette()
+				var ims []*image.Paletted
+				for i := range 3 {
+					ims = append(ims, filled(image.Rect(0, 0, fw, fh), pal, byte(i/2)))
+				}
+				return animation(ims, []int{40000, 40000, 5}, nil, pal)
+			},
+		},
+		{
+			Name: "image-used-twice",
+			Why:  "a hand-built GIF using one image for two frames, whose pixels must be rewritten only once",
+			GIF: func() *gif.GIF {
+				pal := basePalette()
+				a := filled(image.Rect(0, 0, fw, fh), pal, 2)
+				rectIn(a, image.Rect(1, 1, 4, 4), 3)
+				b := filled(image.Rect(0, 0, fw, fh), pal, 1)
+				return animation([]*image.Paletted{a, b, a}, []int{10, 10, 10}, nil, pal)
+			},
+		},
+		{
+			Name: "overlapping-sub-images",
+			Why:  "frames cut from one parent image, so they share pixel storage",
+			GIF: func() *gif.GIF {
+				pal := basePalette()
+				parent := filled(image.Rect(0, 0, fw, fh), pal, 2)
+				rectIn(parent, image.Rect(4, 4, 9, 8), 3)
+				rectIn(parent, image.Rect(8, 2, 12, 6), 1)
+				return animation([]*image.Paletted{
+					parent,
+					parent.SubImage(image.Rect(2, 2, 10, 8)).(*image.Paletted), //nolint:forcetypeassert // SubImage of a Paletted is always a Paletted.
+					filled(image.Rect(0, 0, fw, fh), pal, 0),
+					parent.SubImage(image.Rect(6, 1, 14, 9)).(*image.Paletted), //nolint:forcetypeassert // SubImage of a Paletted is always a Paletted.
+				}, []int{10, 10, 10, 10}, nil, pal)
+			},
+		},
+		{
+			Name: "duplicate-before-transparent",
+			Why:  "a duplicate color ahead of the transparent entry, too many colors for one palette, and a last frame whose palette lacks the color under its transparent pixels",
+			GIF: func() *gif.GIF {
+				const n = 16
+				red := color.RGBA{R: 0xFF, A: 0xFF}
+				blue := color.RGBA{B: 0xFF, A: 0xFF}
+				green := color.RGBA{G: 0xFF, A: 0xFF}
+
+				first := filled(image.Rect(0, 0, n, n), color.Palette{red, red, blue, color.RGBA{}}, 0)
+				rectIn(first, image.Rect(2, 2, 6, 6), 2)
+				rectIn(first, image.Rect(8, 8, 12, 12), 3)
+
+				pal := make(color.Palette, 256)
+				for i := range pal {
+					pal[i] = color.RGBA{R: uint8(i), G: uint8(255 - i), B: 0x80, A: 0xFF}
+				}
+				second := image.NewPaletted(image.Rect(0, 0, n, n), pal)
+				for i := range second.Pix {
+					second.Pix[i] = byte(i)
+				}
+
+				third := filled(image.Rect(0, 0, n, n), color.Palette{green, color.RGBA{}}, 1)
+				third.Pix[0], third.Pix[len(third.Pix)-1] = 0, 0
+
+				g := animation([]*image.Paletted{first, second, third}, []int{10, 10, 10}, nil, nil)
+				g.Config.Width, g.Config.Height = n, n
+				return g
 			},
 		},
 		{

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"math"
 
 	"samuelks.com/gifopt/internal/gifcanvas"
 )
@@ -328,10 +329,26 @@ func expandFrame(frame *image.Paletted, need image.Rectangle, canvas *gifcanvas.
 // that has nothing to paint but must still be emitted. For example, a disposal only
 // takes effect when the next frame is displayed, so a pending clear needs a frame
 // after it.
-func fillerFrame(target *gifcanvas.Canvas, pal *paletteIndex) (*image.Paletted, bool) {
+//
+// canvas is what the frame is drawn over. If it differs from target, which happens when
+// every difference is within the tolerance, the frame paints one differing pixel, so
+// that it still shows something new.
+func fillerFrame(target, canvas *gifcanvas.Canvas, pal *paletteIndex) (*image.Paletted, bool) {
 	b := target.Rect
 	if b.Empty() {
 		return nil, false
+	}
+	if d := diffCanvas(target, canvas).diff; !d.Empty() {
+		// The top row of the rectangle always holds a differing pixel.
+		for x := d.Min.X; x < d.Max.X; x++ {
+			c := target.RGBAAt(x, d.Min.Y)
+			if c == canvas.RGBAAt(x, d.Min.Y) {
+				continue
+			}
+			if idx, ok := pal.index(c); ok {
+				return onePixelFrame(x, d.Min.Y, pal.palette, idx), true
+			}
+		}
 	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
@@ -343,18 +360,30 @@ func fillerFrame(target *gifcanvas.Canvas, pal *paletteIndex) (*image.Paletted, 
 			if !ok {
 				continue
 			}
-			im := image.NewPaletted(image.Rect(x, y, x+1, y+1), pal.palette)
-			im.Pix[0] = idx
-			return im, true
+			return onePixelFrame(x, y, pal.palette, idx), true
 		}
 	}
 	// The canvas is blank, so use a transparent pixel.
 	if pal.transparent < 0 {
 		return nil, false
 	}
-	im := image.NewPaletted(image.Rect(b.Min.X, b.Min.Y, b.Min.X+1, b.Min.Y+1), pal.palette)
-	im.Pix[0] = byte(pal.transparent)
-	return im, true
+	return onePixelFrame(b.Min.X, b.Min.Y, pal.palette, byte(pal.transparent)), true
+}
+
+func onePixelFrame(x, y int, pal color.Palette, idx byte) *image.Paletted {
+	im := image.NewPaletted(image.Rect(x, y, x+1, y+1), pal)
+	im.Pix[0] = idx
+	return im
+}
+
+// maxDelay is the longest delay a GIF frame can store.
+const maxDelay = math.MaxUint16
+
+// canMergeDelays reports whether one frame with the delay a+b plays for as long as two
+// frames with the delays a and b.
+func canMergeDelays(a, b int) bool {
+	return a+b <= maxDelay &&
+		gifcanvas.BrowserDelay(a+b) == gifcanvas.BrowserDelay(a)+gifcanvas.BrowserDelay(b)
 }
 
 // chain is the input animation passed to deltaChain.
@@ -377,7 +406,7 @@ type chain struct {
 // A nil images result means the animation cannot be expressed this way (see
 // buildDelta) and the caller must leave the frames unchanged.
 //
-// It allocates at most five canvases regardless of frame count.
+// It allocates at most five canvases regardless of frame count, or six with a tolerance.
 func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
 	// target is what a viewer must see while the current input frame is displayed,
 	// following the input's disposal methods.
@@ -391,6 +420,12 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	// previous frame cleared. Both are reused across frames.
 	verify := gifcanvas.New(c.width, c.height)
 	trial := gifcanvas.New(c.width, c.height)
+	// shown is the target of the previous input frame. With a tolerance, canvas can
+	// differ from it, so an unchanged frame has to be recognized by comparing targets.
+	var shown *gifcanvas.Canvas
+	if c.cfg.LossyTransparencyTolerance > 0 {
+		shown = gifcanvas.New(c.width, c.height)
+	}
 	// pals[i] is the palette lookup for images[i], needed to expand that frame.
 	var pals []*paletteIndex
 
@@ -405,11 +440,39 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 
 		d := diffCanvas(target, canvas)
 
+		unchanged := d.diff.Empty()
+		if shown != nil {
+			repeated := shown.Equal(target)
+			if unchanged && !repeated && len(images) > 0 {
+				// The tolerance left the canvas showing exactly this frame while the
+				// previous one was displayed, so the change between them would be lost.
+				// This is rare enough to do without the tolerance.
+				c.cfg.LossyTransparencyTolerance = 0
+				return deltaChain(c)
+			}
+			unchanged = repeated
+			shown.CopyFrom(target)
+		}
+
 		// Nothing changed, so merge this frame's delay into the previous one. This
-		// also collapses runs of identical frames. An empty diff has nothing to
+		// also collapses runs of identical frames. An unchanged frame has nothing to
 		// erase, so this can be checked before handling clears.
-		if d.diff.Empty() && len(images) > 0 {
-			delays[len(delays)-1] += c.delays[i]
+		if unchanged && len(images) > 0 {
+			last := len(images) - 1
+			if canMergeDelays(delays[last], c.delays[i]) {
+				delays[last] += c.delays[i]
+			} else {
+				// The previous frame's palette always has an entry for this: a color
+				// that frame left on the canvas, or a transparent one.
+				filler, ok := fillerFrame(canvas, canvas, pals[last])
+				if !ok {
+					return nil, nil, nil, nil
+				}
+				images = append(images, filler)
+				delays = append(delays, c.delays[i])
+				disposal = append(disposal, gif.DisposalNone)
+				pals = append(pals, pals[last])
+			}
 			advanceTarget(target, saved, frame, c.disposal[i])
 			continue
 		}
@@ -446,6 +509,12 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			return nil, nil, nil, nil
 		}
 
+		// A tolerant frame can paint only pixels that already matched. It has to show
+		// something new, so use a filler instead. verify holds the frame's result.
+		if shown != nil && out != nil && !forcedClear && verify.Equal(canvas) {
+			out = nil
+		}
+
 		// Also try clearing the previous frame and keep whichever compresses
 		// smaller. buildDelta verifies the alternative too, so a clear that loses
 		// content is rejected.
@@ -458,7 +527,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if altOK && alt != nil && altSize < size {
+			if altOK && alt != nil && altSize < size && (shown == nil || !verify.Equal(canvas)) {
 				out, clearPrev = alt, true
 			}
 		}
@@ -472,7 +541,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			// Nothing to paint, but the frame is still needed: it carries a delay or
 			// a pending clear. This also happens when every pixel is within the
 			// tolerance.
-			if out, ok = fillerFrame(target, pal); !ok {
+			if out, ok = fillerFrame(target, canvas, pal); !ok {
 				return nil, nil, nil, nil
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/gif"
 	"slices"
+	"strings"
 	"testing"
 
 	"samuelks.com/gifopt/gifdiff"
@@ -286,5 +287,24 @@ func TestCompareLoopCountIsInfoOnly(t *testing.T) {
 	}
 	if len(res.InfoMessages()) != 1 {
 		t.Errorf("info messages: got %v, want one about loop count", res.InfoMessages())
+	}
+}
+
+func TestCompareReportsBrowserTiming(t *testing.T) {
+	// Browsers play a delay of 1 as 10, so two such frames last 20 and one frame with a
+	// delay of 2 lasts 2.
+	r := image.Rect(0, 0, 4, 1)
+	a := animation([]*image.Paletted{frame(r, 0), frame(r, 0)}, []int{1, 1}, 4, 1)
+	b := animation([]*image.Paletted{frame(r, 0)}, []int{2}, 4, 1)
+
+	res := gifdiff.Compare(a, b)
+	if !res.HasVisualDiff() {
+		t.Fatal("no difference reported")
+	}
+	if d := res.Diffs[0]; !d.TimingDiffers() || d.BrowserDelayA != 20 || d.BrowserDelayB != 2 {
+		t.Errorf("browser delays: got %d and %d, want 20 and 2", d.BrowserDelayA, d.BrowserDelayB)
+	}
+	if got := res.VisualMessages()[0]; !strings.Contains(got, "20cs vs 2cs in browsers") {
+		t.Errorf("message does not explain the difference: %q", got)
 	}
 }
