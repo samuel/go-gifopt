@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"image"
 	"image/gif"
+	"iter"
 
 	"samuelks.com/gifopt/internal/gifcanvas"
 )
@@ -34,33 +35,50 @@ type State struct {
 
 // Render composites g and returns its visually distinct states in order.
 // Consecutive frames that render to identical canvases are coalesced.
+//
+// It holds a full canvas per state. Compare does not, so prefer it for large GIFs.
 func Render(g *gif.GIF) []State {
-	frames := gifcanvas.RenderFrames(g)
-	var states []State
-	var prev *gifcanvas.Canvas
-
-	for i, c := range frames {
-		delay := 0
-		if i < len(g.Delay) {
-			delay = g.Delay[i]
-		}
-		if prev != nil && prev.Equal(c) {
-			last := &states[len(states)-1]
-			last.Delay += delay
-			last.BrowserDelay += gifcanvas.BrowserDelay(delay)
-			last.Frames = append(last.Frames, i)
-			continue
-		}
-		states = append(states, State{
-			Canvas:       c.RGBA,
-			Delay:        delay,
-			BrowserDelay: gifcanvas.BrowserDelay(delay),
-			Frames:       []int{i},
-		})
-		prev = c
+	w, h := gifcanvas.Size(g)
+	var all []State
+	for s := range states(g, image.Rect(0, 0, w, h)) {
+		s.Canvas = (&gifcanvas.Canvas{RGBA: s.Canvas}).Clone().RGBA
+		all = append(all, s)
 	}
+	return all
+}
 
-	return states
+// states yields the visually distinct states of g, rendered over bounds. Every state
+// has the same Canvas, which is overwritten by the next one.
+func states(g *gif.GIF, bounds image.Rectangle) iter.Seq[State] {
+	return func(yield func(State) bool) {
+		// shown is the canvas of the state being built, which ends at the first frame
+		// that renders differently.
+		var shown *gifcanvas.Canvas
+		var s State
+		for i, c := range gifcanvas.Frames(g, bounds) {
+			delay := 0
+			if i < len(g.Delay) {
+				delay = g.Delay[i]
+			}
+			if shown == nil || !shown.Equal(c) {
+				if shown == nil {
+					shown = c.Clone()
+				} else {
+					if !yield(s) {
+						return
+					}
+					shown.CopyFrom(c)
+				}
+				s = State{Canvas: shown.RGBA}
+			}
+			s.Delay += delay
+			s.BrowserDelay += gifcanvas.BrowserDelay(delay)
+			s.Frames = append(s.Frames, i)
+		}
+		if shown != nil {
+			yield(s)
+		}
+	}
 }
 
 // Duration returns the total playing time of one loop of the animation, in
@@ -174,19 +192,15 @@ func (r Result) InfoMessages() []string {
 	return msgs
 }
 
-// Compare renders both GIFs and reports their differences.
+// Compare renders both GIFs and reports their differences. It renders them side by side,
+// so its memory use does not depend on how many frames they have.
 func Compare(a, b *gif.GIF) Result {
 	wA, hA := gifcanvas.Size(a)
 	wB, hB := gifcanvas.Size(b)
 
-	statesA := Render(a)
-	statesB := Render(b)
-
 	res := Result{
 		SizeA:      image.Point{X: wA, Y: hA},
 		SizeB:      image.Point{X: wB, Y: hB},
-		StatesA:    len(statesA),
-		StatesB:    len(statesB),
 		FramesA:    len(a.Image),
 		FramesB:    len(b.Image),
 		DurationA:  Duration(a),
@@ -195,10 +209,34 @@ func Compare(a, b *gif.GIF) Result {
 		LoopCountB: b.LoopCount,
 	}
 
-	// Compare only the states both have. A count mismatch is reported through
-	// StatesA and StatesB.
-	for i := range min(len(statesA), len(statesB)) {
-		sa, sb := statesA[i], statesB[i]
+	boundsA, boundsB := image.Rect(0, 0, wA, hA), image.Rect(0, 0, wB, hB)
+	if boundsA == boundsB {
+		// Anything neither GIF paints is the same in both. With different sizes the
+		// whole canvases are needed, since pixels only one of them has count as differing.
+		painted := gifcanvas.Bounds(a).Union(gifcanvas.Bounds(b)).Intersect(boundsA)
+		boundsA, boundsB = painted, painted
+	}
+	nextA, stopA := iter.Pull(states(a, boundsA))
+	defer stopA()
+	nextB, stopB := iter.Pull(states(b, boundsB))
+	defer stopB()
+
+	for i := 0; ; i++ {
+		sa, okA := nextA()
+		sb, okB := nextB()
+		if okA {
+			res.StatesA++
+		}
+		if okB {
+			res.StatesB++
+		}
+		if !okA && !okB {
+			return res
+		}
+		if !okA || !okB {
+			continue // only counting; reported through StatesA and StatesB
+		}
+
 		ca := &gifcanvas.Canvas{RGBA: sa.Canvas}
 		cb := &gifcanvas.Canvas{RGBA: sb.Canvas}
 		diffPx := ca.CountDiff(cb)
@@ -217,6 +255,4 @@ func Compare(a, b *gif.GIF) Result {
 			FramesB:       sb.Frames,
 		})
 	}
-
-	return res
 }

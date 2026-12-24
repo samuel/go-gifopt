@@ -25,6 +25,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"iter"
 )
 
 // Canvas is an RGBA image that GIF frames are composited onto. The embedded
@@ -275,40 +276,64 @@ func BrowserDelay(delay int) int {
 	return delay
 }
 
-// RenderFrames composites every frame of g in order, honoring disposal methods and
-// transparency, and returns the canvas as a viewer would display it for each frame.
-// The returned canvases are independent copies.
+// Bounds returns the smallest rectangle containing every frame. Nothing outside it is
+// ever painted.
+func Bounds(g *gif.GIF) image.Rectangle {
+	var b image.Rectangle
+	for _, im := range g.Image {
+		b = b.Union(im.Rect)
+	}
+	return b
+}
+
+// Frames composites the frames of g in order, honoring disposal methods and
+// transparency, and yields each frame's index with the canvas a viewer sees while it is
+// displayed. The canvas covers bounds, which can be any part of the screen.
+//
+// Every iteration yields the same canvas, so it must be copied to outlive one. That
+// keeps memory at two canvases, whatever the frame count.
 //
 // This is the reference rendering that gifdiff compares and the optimizer must
 // reproduce.
-func RenderFrames(g *gif.GIF) []*Canvas {
-	w, h := Size(g)
-	canvas := New(w, h)
-	rendered := make([]*Canvas, len(g.Image))
+func Frames(g *gif.GIF, bounds image.Rectangle) iter.Seq2[int, *Canvas] {
+	return func(yield func(int, *Canvas) bool) {
+		canvas := NewRect(bounds)
 
-	// saved holds the pre-frame canvas for DisposalPrevious, populated only when a
-	// frame asks for it.
-	var saved *Canvas
+		// saved holds the pre-frame canvas for DisposalPrevious, allocated only when a
+		// frame asks for it.
+		var saved *Canvas
 
-	for i, frame := range g.Image {
-		if Disposal(g, i) == gif.DisposalPrevious {
-			if saved == nil {
-				saved = New(w, h)
+		for i, frame := range g.Image {
+			disposal := Disposal(g, i)
+			if disposal == gif.DisposalPrevious {
+				if saved == nil {
+					saved = NewRect(bounds)
+				}
+				saved.CopyFrom(canvas)
 			}
-			saved.CopyFrom(canvas)
-		}
 
-		canvas.Composite(frame)
-		rendered[i] = canvas.Clone()
+			canvas.Composite(frame)
+			if !yield(i, canvas) {
+				return
+			}
 
-		switch Disposal(g, i) {
-		case gif.DisposalBackground:
-			canvas.ClearRect(frame.Rect)
-		case gif.DisposalPrevious:
-			canvas.CopyFrom(saved)
+			switch disposal {
+			case gif.DisposalBackground:
+				canvas.ClearRect(frame.Rect)
+			case gif.DisposalPrevious:
+				canvas.CopyFrom(saved)
+			}
 		}
 	}
+}
 
+// RenderFrames returns a copy of the full canvas for every frame of g; see Frames.
+func RenderFrames(g *gif.GIF) []*Canvas {
+	w, h := Size(g)
+	rendered := make([]*Canvas, 0, len(g.Image))
+	for _, c := range Frames(g, image.Rect(0, 0, w, h)) {
+		rendered = append(rendered, c.Clone())
+	}
 	return rendered
 }
 

@@ -237,10 +237,7 @@ func unshareImages(g *gif.GIF) {
 // frameBounds returns the smallest rectangle containing every frame. When no frame has
 // any pixels it is one pixel of the screen, so that a filler frame has somewhere to go.
 func frameBounds(g *gif.GIF) image.Rectangle {
-	var b image.Rectangle
-	for _, im := range g.Image {
-		b = b.Union(im.Rect)
-	}
+	b := gifcanvas.Bounds(g)
 	if b.Empty() {
 		return image.Rect(0, 0, min(g.Config.Width, 1), min(g.Config.Height, 1))
 	}

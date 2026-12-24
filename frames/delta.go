@@ -572,7 +572,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 }
 
 // advanceTarget applies an input frame's disposal method to target, readying it for
-// the next input frame. It mirrors gifcanvas.RenderFrames.
+// the next input frame. It mirrors gifcanvas.Frames.
 func advanceTarget(target, saved *gifcanvas.Canvas, frame *image.Paletted, disposal byte) {
 	switch disposal {
 	case gif.DisposalBackground:

@@ -4,11 +4,15 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"samuelks.com/gifopt/gifdiff"
+	"samuelks.com/gifopt/internal/gifcanvas"
+	"samuelks.com/gifopt/internal/giftest"
 )
 
 var (
@@ -306,5 +310,75 @@ func TestCompareReportsBrowserTiming(t *testing.T) {
 	}
 	if got := res.VisualMessages()[0]; !strings.Contains(got, "20cs vs 2cs in browsers") {
 		t.Errorf("message does not explain the difference: %q", got)
+	}
+}
+
+func TestCompareMatchesRender(t *testing.T) {
+	// Compare renders only part of the canvas and one state at a time. Check it against
+	// comparing the full states, on pairs of GIFs that differ in every way.
+	gifs := []*gif.GIF{{Config: image.Config{Width: 5, Height: 5}}}
+	for seed := range uint64(60) {
+		g := giftest.Random(giftest.RandomInput(seed))
+		// Few enough sizes that many pairs have the same one.
+		g.Config.Width, g.Config.Height = 24+int(seed%2), 24
+		gifs = append(gifs, g)
+	}
+	for i, a := range gifs {
+		for j, b := range gifs {
+			res := gifdiff.Compare(a, b)
+			sa, sb := gifdiff.Render(a), gifdiff.Render(b)
+			if res.StatesA != len(sa) || res.StatesB != len(sb) {
+				t.Fatalf("GIFs %d and %d: states %d and %d, want %d and %d",
+					i, j, res.StatesA, res.StatesB, len(sa), len(sb))
+			}
+			var want []gifdiff.StateDiff
+			for k := range min(len(sa), len(sb)) {
+				ca, cb := &gifcanvas.Canvas{RGBA: sa[k].Canvas}, &gifcanvas.Canvas{RGBA: sb[k].Canvas}
+				d := gifdiff.StateDiff{
+					Index:         k,
+					DiffPixels:    ca.CountDiff(cb),
+					MaxDelta:      ca.MaxChannelDiff(cb),
+					DelayA:        sa[k].Delay,
+					DelayB:        sb[k].Delay,
+					BrowserDelayA: sa[k].BrowserDelay,
+					BrowserDelayB: sb[k].BrowserDelay,
+					FramesA:       sa[k].Frames,
+					FramesB:       sb[k].Frames,
+				}
+				if d.DiffPixels > 0 || d.TimingDiffers() {
+					want = append(want, d)
+				}
+			}
+			if !reflect.DeepEqual(res.Diffs, want) {
+				t.Fatalf("GIFs %d and %d:\n got %+v\nwant %+v", i, j, res.Diffs, want)
+			}
+		}
+	}
+}
+
+func TestCompareMemory(t *testing.T) {
+	// The largest screen a GIF can declare, and many frames in a corner of it. The whole
+	// screen would take 17 GB per canvas, and a canvas per frame 100 MB.
+	const size, side, n = 1<<16 - 1, 256, 400
+	build := func() *gif.GIF {
+		r := image.Rect(size-side, size-side, size, size)
+		var ims []*image.Paletted
+		for i := range n {
+			ims = append(ims, frame(r, byte(i%2)))
+		}
+		return animation(ims, make([]int, n), size, size)
+	}
+	a, b := build(), build()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res := gifdiff.Compare(a, b)
+	runtime.ReadMemStats(&after)
+
+	if res.HasVisualDiff() || res.StatesA != n {
+		t.Errorf("got %d states and differences %v, want %d states and none", res.StatesA, res.VisualMessages(), n)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 10*side*side*4 {
+		t.Errorf("allocated %d bytes, more than 10 canvases of the painted area", used)
 	}
 }
