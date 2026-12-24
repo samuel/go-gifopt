@@ -2,6 +2,7 @@ package frames
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -1432,4 +1433,37 @@ func TestOptimizeRebuildsFramesMissingAColor(t *testing.T) {
 		return
 	}
 	t.Fatal("fixture not found")
+}
+
+func TestOptimizeHugeScreen(t *testing.T) {
+	// The largest screen a GIF can declare, with frames covering a corner of it. A canvas
+	// of the whole screen would take 17 GB.
+	const size = 1<<16 - 1
+	pal := testPalette()
+	g := testGIF([]*image.Paletted{
+		paletted(image.Rect(size-2, size-1, size, size), pal, 0, 1),
+		paletted(image.Rect(size-2, size-1, size, size), pal, 0, 2),
+	}, []int{5, 5}, size, size)
+
+	if err := Optimize(g, Config{MaxPixels: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if g.Config.Width != size || g.Config.Height != size {
+		t.Errorf("screen: got %dx%d, want it unchanged", g.Config.Width, g.Config.Height)
+	}
+	if want := image.Rect(size-1, size-1, size, size); g.Image[1].Rect != want {
+		t.Errorf("second frame: got %v, want only the changed pixel %v", g.Image[1].Rect, want)
+	}
+}
+
+func TestOptimizeMaxPixels(t *testing.T) {
+	pal := testPalette()
+	g := testGIF([]*image.Paletted{
+		paletted(image.Rect(0, 0, 1, 1), pal, 0),
+		paletted(image.Rect(60000, 60000, 60001, 60001), pal, 1),
+	}, []int{5, 5}, 0, 0)
+
+	if err := Optimize(g, Config{MaxPixels: 1 << 20}); !errors.Is(err, ErrTooManyPixels) {
+		t.Errorf("got %v, want ErrTooManyPixels", err)
+	}
 }

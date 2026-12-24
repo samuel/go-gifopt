@@ -14,6 +14,7 @@ import (
 
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/giflimit"
 )
 
 // Level trades encoding time for size. Every level is lossless.
@@ -45,6 +46,15 @@ type Options struct {
 	LossyTransparencyTolerance int
 	LossyForceTransparentColor bool
 
+	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
+	// this, counted over all its frames or, when larger, as the area they span. 0 means
+	// no limit.
+	//
+	// Set it for files from people you don't trust: a file of a few kilobytes can take
+	// gigabytes to decode. Optimize checks it before decoding. It does not limit the
+	// size of the file itself; use io.LimitReader or similar for that.
+	MaxPixels int
+
 	// Concurrency is the number of goroutines used for parallel LZW compression.
 	// 0 or negative defaults to runtime.NumCPU().
 	Concurrency int
@@ -53,11 +63,15 @@ type Options struct {
 	Progress func(gifenc.Progress)
 }
 
+// ErrTooManyPixels is returned, wrapped, for a GIF over Options.MaxPixels.
+var ErrTooManyPixels = giflimit.ErrTooManyPixels
+
 // FramesConfig returns the frame optimization settings Optimize uses.
 func (o Options) FramesConfig() frames.Config {
 	return frames.Config{
 		LossyTransparencyTolerance: o.LossyTransparencyTolerance,
 		LossyForceTransparentColor: o.LossyForceTransparentColor,
+		MaxPixels:                  o.MaxPixels,
 	}
 }
 
@@ -101,6 +115,11 @@ func Optimize(w io.Writer, r io.Reader, opts *Options) error {
 	in, err := io.ReadAll(r)
 	if err != nil {
 		return fmt.Errorf("gifopt: reading: %w", err)
+	}
+	if opts != nil {
+		if err := giflimit.Check(giflimit.Frames(in), opts.MaxPixels); err != nil {
+			return fmt.Errorf("gifopt: %w", err)
+		}
 	}
 	g, err := gif.DecodeAll(bytes.NewReader(in))
 	if err != nil {

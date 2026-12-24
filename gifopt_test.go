@@ -2,7 +2,9 @@ package gifopt_test
 
 import (
 	"bytes"
+	"errors"
 	"image/gif"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -171,4 +173,27 @@ func TestOptimizeKeepsSharedColorTable(t *testing.T) {
 		return
 	}
 	t.Fatal("fixture not found")
+}
+
+func TestOptimizeMaxPixels(t *testing.T) {
+	const w, h, n = 16, 12, 3 // the size of the first fixture
+	var in bytes.Buffer
+	if err := gif.EncodeAll(&in, giftest.Fixtures()[0].GIF()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gifopt.Optimize(io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w * h * n}); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	err := gifopt.Optimize(io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w*h*n - 1})
+	if !errors.Is(err, gifopt.ErrTooManyPixels) {
+		t.Errorf("over the limit: got %v, want ErrTooManyPixels", err)
+	}
+
+	// Cut off after the first frame's header, so decoding would fail. The limit has to be
+	// reported instead, which shows it is checked first.
+	truncated := in.Bytes()[:bytes.IndexByte(in.Bytes(), ',')+10]
+	err = gifopt.Optimize(io.Discard, bytes.NewReader(truncated), &gifopt.Options{MaxPixels: 1})
+	if !errors.Is(err, gifopt.ErrTooManyPixels) {
+		t.Errorf("truncated file: got %v, want ErrTooManyPixels", err)
+	}
 }

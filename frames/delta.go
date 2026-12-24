@@ -402,9 +402,10 @@ type chain struct {
 	disposal []byte
 	// transparent[i] is the transparent palette index of frames[i], or -1.
 	transparent []int
-	// width and height are the logical screen dimensions.
-	width, height int
-	cfg           Config
+	// bounds is the part of the logical screen the frames cover. Nothing outside it is
+	// ever painted, so the canvases don't include the rest.
+	bounds image.Rectangle
+	cfg    Config
 }
 
 // deltaChain rewrites the animation as frames that each paint only what changed since
@@ -417,21 +418,21 @@ type chain struct {
 func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
 	// target is what a viewer must see while the current input frame is displayed,
 	// following the input's disposal methods.
-	target := gifcanvas.New(c.width, c.height)
+	target := gifcanvas.NewRect(c.bounds)
 	// saved is the pre-frame canvas an input DisposalPrevious restores, allocated
 	// only if some frame asks for that.
 	var saved *gifcanvas.Canvas
 	// canvas is what the frames emitted so far actually render.
-	canvas := gifcanvas.New(c.width, c.height)
+	canvas := gifcanvas.NewRect(c.bounds)
 	// verify holds a candidate composited over canvas; trial holds canvas with the
 	// previous frame cleared. Both are reused across frames.
-	verify := gifcanvas.New(c.width, c.height)
-	trial := gifcanvas.New(c.width, c.height)
+	verify := gifcanvas.NewRect(c.bounds)
+	trial := gifcanvas.NewRect(c.bounds)
 	// shown is the target of the previous input frame. With a tolerance, canvas can
 	// differ from it, so an unchanged frame has to be recognized by comparing targets.
 	var shown *gifcanvas.Canvas
 	if c.cfg.LossyTransparencyTolerance > 0 {
-		shown = gifcanvas.New(c.width, c.height)
+		shown = gifcanvas.NewRect(c.bounds)
 	}
 	// pals[i] is the palette lookup for images[i], needed to expand that frame.
 	var pals []*paletteIndex
@@ -439,7 +440,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	for i, frame := range c.frames {
 		if c.disposal[i] == gif.DisposalPrevious {
 			if saved == nil {
-				saved = gifcanvas.New(c.width, c.height)
+				saved = gifcanvas.NewRect(c.bounds)
 			}
 			saved.CopyFrom(target)
 		}

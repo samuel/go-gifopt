@@ -19,6 +19,10 @@ If the result would not be smaller than the input, `Optimize` and the `gifopt` c
 write the input unchanged. `OptimizeGIF` has no original file to fall back to, so it
 always writes its result.
 
+For files from people you don't trust, set `Options.MaxPixels`. A few kilobytes of GIF can
+take gigabytes to decode, and `Optimize` refuses such a file before decoding it. Limit the
+size of the file itself separately, since `Optimize` reads all of it.
+
 Optimization happens in two independent steps, and each can be used on its own:
 
 - **Frame optimization** rewrites the frames so each one stores only what changed:

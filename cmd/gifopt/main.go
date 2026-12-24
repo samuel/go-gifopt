@@ -17,6 +17,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/giflimit"
 )
 
 // -O 0 is a CLI-only baseline; 1 to 3 are the library's levels.
@@ -74,6 +75,9 @@ func main() {
 	lossyTolerance := flag.Int("lossy-transparency-tolerance", 0,
 		"LOSSY: leave a pixel unpainted when the canvas already shows a color within this many steps per channel (0=off). "+
 			"Mainly helps GIFs made from video: 4 is hard to notice, 8 saves much more but is visible side by side")
+
+	maxPixels := flag.Int("max-pixels", 0,
+		"refuse a GIF with more pixels than this, counted over all frames or as the area they span (0=no limit)")
 
 	// LZW flags. The defaults are the library's, so running with no flags matches
 	// what gifenc.EncodeAll would produce.
@@ -151,6 +155,8 @@ func main() {
 			animCfg.LossyForceTransparentColor = *lossyForceTransparent
 		case "lossy-transparency-tolerance":
 			animCfg.LossyTransparencyTolerance = *lossyTolerance
+		case "max-pixels":
+			animCfg.MaxPixels = *maxPixels
 		case "lzw-alignment":
 			lzwOpts.Alignment = *lzwAlignment
 		case "lzw-alignment-positions":
@@ -206,6 +212,9 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, animCfg fr
 		return fmt.Errorf("reading %s: %w", inputPath, err)
 	}
 	originalSize := len(inputData)
+	if err := giflimit.Check(giflimit.Frames(inputData), animCfg.MaxPixels); err != nil {
+		return fmt.Errorf("%s: %w", inputPath, err)
+	}
 
 	g, err := gif.DecodeAll(bytes.NewReader(inputData))
 	if err != nil {

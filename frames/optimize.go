@@ -11,6 +11,7 @@ import (
 	"math"
 
 	"samuelks.com/gifopt/internal/gifcanvas"
+	"samuelks.com/gifopt/internal/giflimit"
 )
 
 // Config controls Optimize. The zero value is lossless.
@@ -42,7 +43,15 @@ type Config struct {
 	// side by side. A tolerance slows optimization, because every candidate is built
 	// both exactly and tolerantly.
 	LossyTransparencyTolerance int
+	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
+	// this, counted over all its frames or, when larger, as the area they span. 0 means
+	// no limit. Optimize needs about 20 bytes per pixel of that area, and a few per
+	// pixel of the frames.
+	MaxPixels int
 }
+
+// ErrTooManyPixels is returned, wrapped, for a GIF over Config.MaxPixels.
+var ErrTooManyPixels = giflimit.ErrTooManyPixels
 
 // MaxScaleMultiplier is the largest multiplier Scale accepts.
 const MaxScaleMultiplier = 8
@@ -121,8 +130,11 @@ func Optimize(g *gif.GIF, cfg Config) error {
 		}
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)
-	unshareImages(g)
 	clipToScreen(g)
+	if err := checkSize(g, cfg.MaxPixels); err != nil {
+		return err
+	}
+	unshareImages(g)
 
 	// Match the transparent entry's color type to the rest of the palette so direct
 	// comparisons work.
@@ -183,8 +195,7 @@ func rebuildFrames(g *gif.GIF, cfg Config, colorTransparent color.Color) error {
 		delays:      g.Delay,
 		disposal:    g.Disposal,
 		transparent: transparent,
-		width:       g.Config.Width,
-		height:      g.Config.Height,
+		bounds:      frameBounds(g),
 		cfg:         cfg,
 	})
 	if err != nil {
@@ -217,6 +228,31 @@ func unshareImages(g *gif.GIF) {
 		}
 		seen[last] = true
 	}
+}
+
+// frameBounds returns the smallest rectangle containing every frame. When no frame has
+// any pixels it is one pixel of the screen, so that a filler frame has somewhere to go.
+func frameBounds(g *gif.GIF) image.Rectangle {
+	var b image.Rectangle
+	for _, im := range g.Image {
+		b = b.Union(im.Rect)
+	}
+	if b.Empty() {
+		return image.Rect(0, 0, min(g.Config.Width, 1), min(g.Config.Height, 1))
+	}
+	return b
+}
+
+// checkSize returns an error if g has more than limit pixels.
+func checkSize(g *gif.GIF, limit int) error {
+	bounds := make([]image.Rectangle, len(g.Image))
+	for i, im := range g.Image {
+		bounds[i] = im.Rect
+	}
+	if err := giflimit.Check(bounds, limit); err != nil {
+		return fmt.Errorf("frames: %w", err)
+	}
+	return nil
 }
 
 // clipToScreen crops every frame to the part at non-negative coordinates. The canvas

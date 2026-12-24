@@ -42,7 +42,12 @@ func New(w, h int) *Canvas {
 	if h < 0 {
 		h = 0
 	}
-	return &Canvas{RGBA: image.NewRGBA(image.Rect(0, 0, w, h))}
+	return NewRect(image.Rect(0, 0, w, h))
+}
+
+// NewRect returns a fully transparent canvas covering r, for showing part of the screen.
+func NewRect(r image.Rectangle) *Canvas {
+	return &Canvas{RGBA: image.NewRGBA(r)}
 }
 
 // Size returns the logical screen dimensions of g, grown to cover every frame so a GIF
