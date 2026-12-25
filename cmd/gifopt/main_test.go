@@ -90,6 +90,7 @@ var allFlags = []struct {
 	{"disable-transparency", []string{"-disable-transparency"}, func(o *options) { o.frames.DisableTransparencyBetweenFrames = true }},
 	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
 	{"lossy-force-transparent", []string{"-lossy-force-transparent"}, func(o *options) { o.frames.LossyForceTransparentColor = true }},
+	{"lossy-max-colors", []string{"-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyMaxColors = 64 }},
 	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
 	{"lossy-transparency-tolerance", []string{"-lossy-transparency-tolerance", "4"}, func(o *options) { o.frames.LossyTransparencyTolerance = 4 }},
 	{"max-pixels", []string{"-max-pixels", "99"}, func(o *options) { o.frames.MaxPixels = 99 }},
@@ -278,6 +279,7 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 	}{
 		{"verify", []string{"-verify", "-lossy-force-transparent"}, "renders differently"},
 		{"max pixels", []string{"-max-pixels", "10"}, "too many pixels"},
+		{"max colors", []string{"-lossy-max-colors", "1"}, "cannot reduce to 1 colors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "out.gif")
@@ -292,7 +294,7 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 	}
 }
 
-func TestRunVerifyWithTolerance(t *testing.T) {
+func TestRunVerifyLossy(t *testing.T) {
 	in, _ := save(t, giftest.ByName("full-256-palette"))
 	for _, tc := range []struct {
 		args []string
@@ -301,6 +303,9 @@ func TestRunVerifyWithTolerance(t *testing.T) {
 		{[]string{"-lossy-transparency-tolerance", "8"}, "of the 8 allowed"},
 		{[]string{"-lossy-color-tolerance", "9"}, "of the 9 allowed"},
 		{[]string{"-lossy-color-tolerance", "4", "-lossy-transparency-tolerance", "7"}, "of the 7 allowed"},
+		{[]string{"-lossy-max-colors", "16"}, "no visual differences, compared to the input reduced to 16 colors"},
+		{[]string{"-lossy-max-colors", "64", "-lossy-color-tolerance", "9"}, "of the 9 allowed"},
+		{[]string{"-lossy-max-colors", "16", "-O", "0"}, "no visual differences\n"},
 	} {
 		stdout, _ := runCommand(t, 0, append(tc.args, "-verify", in)...)
 		if !strings.Contains(stdout, tc.want) {

@@ -84,6 +84,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"comma-separated settings: O0 to O3 for a gifopt level, or a letter and a number of block starts "+
 			"to search: p for the default matching, g for greedy, n for non-greedy without the greedy sweep")
 	var cfg frames.Config
+	flags.IntVar(&cfg.LossyMaxColors, "lossy-max-colors", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyColorTolerance, "lossy-color-tolerance", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyTransparencyTolerance, "lossy-transparency-tolerance", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.Concurrency, "concurrency", 0, "number of parallel workers (0 = runtime.NumCPU())")
@@ -147,15 +148,25 @@ func measure(w io.Writer, paths, names []string, cfg frames.Config) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		framesTime += time.Since(start)
+		// What the optimized frames have to look like.
+		reference := original
+		if cfg.LossyMaxColors != 0 {
+			if reference, err = gifdecode.Decode(data, 0); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			if err := frames.ReduceColors(context.Background(), reference, cfg.LossyMaxColors); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+		}
 
 		sizes := make([]int, len(settings))
 		for i, s := range settings {
-			g := original
+			g, want := original, original
 			if s.optimizeFrames {
-				g = optimized
+				g, want = optimized, reference
 			}
 			start := time.Now()
-			sizes[i], err = encodedSize(g, original, s.lzw, cfg, func() { times[i] += time.Since(start) })
+			sizes[i], err = encodedSize(g, want, s.lzw, cfg, func() { times[i] += time.Since(start) })
 			if err != nil {
 				return fmt.Errorf("%s at %s: %w", path, s.name, err)
 			}
@@ -176,9 +187,9 @@ func measure(w io.Writer, paths, names []string, cfg frames.Config) error {
 	return err
 }
 
-// encodedSize encodes g, calls encoded, and checks that the result renders like original,
+// encodedSize encodes g, calls encoded, and checks that the result renders like want,
 // within the tolerance in cfg.
-func encodedSize(g, original *gif.GIF, lzw gifenc.LZWOptions, cfg frames.Config, encoded func()) (int, error) {
+func encodedSize(g, want *gif.GIF, lzw gifenc.LZWOptions, cfg frames.Config, encoded func()) (int, error) {
 	var buf bytes.Buffer
 	err := gifenc.EncodeAll(context.Background(), &buf, g, &gifenc.Options{LZW: &lzw, Concurrency: cfg.Concurrency})
 	encoded()
@@ -190,7 +201,7 @@ func encodedSize(g, original *gif.GIF, lzw gifenc.LZWOptions, cfg frames.Config,
 		return 0, fmt.Errorf("the result did not decode: %w", err)
 	}
 	tol := max(cfg.LossyColorTolerance, cfg.LossyTransparencyTolerance)
-	if res := gifdiff.Compare(original, out).Beyond(tol); res.HasVisualDiff() {
+	if res := gifdiff.Compare(want, out).Beyond(tol); res.HasVisualDiff() {
 		return 0, fmt.Errorf("the result renders differently: %s", strings.Join(res.VisualMessages(), "; "))
 	}
 	return buf.Len(), nil

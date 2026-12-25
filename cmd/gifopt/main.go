@@ -124,6 +124,9 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"don't try clearing or undoing the previous frame (DisposalBackground, DisposalPrevious) to save space; clears the animation needs are still used")
 	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
 		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
+	lossyMaxColors := flags.Int("lossy-max-colors", 0,
+		"LOSSY: reduce the whole animation to at most this many colors, 2 to 256, counting transparency as one (0=off). "+
+			"128 is hard to notice on most GIFs, 32 shows bands in smooth areas. Works with the tolerances")
 	lossyColor := flags.Int("lossy-color-tolerance", 0,
 		"LOSSY: draw a pixel in another palette color within this many steps per channel of the right one where that "+
 			"compresses better (0=off). Implies -lossy-transparency-tolerance of at least the same value. "+
@@ -165,7 +168,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
-			"(with a tolerance, on any pixel off by more than that)")
+			"(with a tolerance, on any pixel off by more than that). "+
+			"With -lossy-max-colors, the input is reduced to that many colors first")
 
 	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
@@ -214,6 +218,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.DisableDisposalSelection = *disableDisposalSelection
 		case "lossy-force-transparent":
 			animCfg.LossyForceTransparentColor = *lossyForceTransparent
+		case "lossy-max-colors":
+			animCfg.LossyMaxColors = *lossyMaxColors
 		case "lossy-color-tolerance":
 			animCfg.LossyColorTolerance = *lossyColor
 		case "lossy-transparency-tolerance":
@@ -288,6 +294,14 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		if err != nil {
 			return fmt.Errorf("decoding %s: %w", inputPath, err)
 		}
+	}
+
+	against := ""
+	if n := cfg.frames.LossyMaxColors; n != 0 && cfg.verify && cfg.optimizeFrames {
+		if err := frames.ReduceColors(ctx, reference, n); err != nil {
+			return err
+		}
+		against = fmt.Sprintf(", compared to the input reduced to %d colors", n)
 	}
 
 	printf("\n[1/2] Frame optimization\n")
@@ -397,13 +411,13 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 				return fmt.Errorf("verifying: the result differs by more than the tolerance of %d:\n  %s",
 					tol, strings.Join(beyond.VisualMessages(), "\n  "))
 			}
-			printf("  Verified:    pixels off by up to %d of the %d allowed, structure and timing unchanged\n",
-				res.MaxDelta(), tol)
+			printf("  Verified:    pixels off by up to %d of the %d allowed, structure and timing unchanged%s\n",
+				res.MaxDelta(), tol, against)
 		} else if res.HasVisualDiff() {
 			return fmt.Errorf("verifying: the result renders differently:\n  %s",
 				strings.Join(res.VisualMessages(), "\n  "))
 		} else {
-			printf("  Verified:    no visual differences\n")
+			printf("  Verified:    no visual differences%s\n", against)
 		}
 	}
 

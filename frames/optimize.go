@@ -4,7 +4,6 @@ package frames
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,7 +12,6 @@ import (
 
 	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/giflimit"
-	"samuelks.com/gifopt/internal/gifpix"
 )
 
 // Config controls Optimize. The zero value is lossless.
@@ -56,6 +54,11 @@ type Config struct {
 	// with few frames or a new palette in each. It adds little to one that is mostly
 	// still, and nothing if the palette has no two colors this close.
 	LossyColorTolerance int
+	// LossyMaxColors, from 2 to 256, permits replacing colors with similar ones so that the
+	// whole animation has no more than this many, counting transparency as one; see
+	// ReduceColors. The other settings then apply to the result, so a tolerance comes on top
+	// of the change this makes. Off (0) by default.
+	LossyMaxColors int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
 	// no limit. Optimize needs up to about 45 bytes per pixel of that area, 60 with a tolerance, and a
@@ -133,29 +136,24 @@ func Scale(g *gif.GIF, multiplier int) {
 // Every candidate frame is verified against a rendering of the input before it is
 // accepted. If a difference cannot be expressed, the frames are left as they are
 // rather than approximated. The exceptions are the Config fields whose names
-// begin with Lossy, both off by default.
+// begin with Lossy, all off by default.
 //
 // An invalid GIF, such as one with a nil image or a pixel outside its palette, is an
 // error and is left as it was.
 //
 // If ctx is done before Optimize is, it returns ctx.Err(). ctx is checked between frames.
 // g may have been partly rewritten by then, but still renders the same, unless
-// LossyForceTransparentColor is set.
+// LossyForceTransparentColor or LossyMaxColors is set.
 //
 // Candidate sizes are compared with compress/lzw, so an encoder that compresses
 // worse than that may still produce a larger file. The output can use every disposal
 // method, but DisposalPrevious only after the first frame, where decoders agree on it.
 func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
-	if g == nil || len(g.Image) == 0 {
-		return errors.New("frames: no images")
+	if err := validate(g); err != nil {
+		return err
 	}
-	if len(g.Delay) != len(g.Image) {
-		return fmt.Errorf("frames: delay count %d does not match image count %d", len(g.Delay), len(g.Image))
-	}
-	for i, im := range g.Image {
-		if err := gifpix.Validate(im); err != nil {
-			return fmt.Errorf("frames: image %d: %w", i, err)
-		}
+	if n := cfg.LossyMaxColors; n != 0 && (n < minReducedColors || n > maxColors) {
+		return errColorLimit(n)
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)
 	cfg.LossyColorTolerance = min(max(cfg.LossyColorTolerance, 0), 255)
@@ -164,6 +162,15 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 		return err
 	}
 	unshareImages(g)
+
+	if cfg.LossyMaxColors != 0 {
+		if err := ReduceColors(ctx, g, cfg.LossyMaxColors); err != nil {
+			return err
+		}
+	}
+
+	// The background color has to be resolved before the palettes are rewritten.
+	background := backgroundColor(g)
 
 	// Match the transparent entry's color type to the rest of the palette so direct
 	// comparisons work.
@@ -176,9 +183,6 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	default:
 		colorTransparent = color.Transparent
 	}
-
-	// The background color has to be resolved before the palettes are rewritten.
-	background := backgroundColor(g)
 
 	for _, im := range g.Image {
 		if err := ctx.Err(); err != nil {
@@ -220,7 +224,13 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 func rebuildFrames(ctx context.Context, g *gif.GIF, cfg Config, colorTransparent color.Color) error {
 	// Must run before rendering, since LossyForceTransparentColor rewrites pixel
 	// colors.
-	transparent := chooseTransparentColors(g, cfg, colorTransparent)
+	var transparent []int
+	if len(g.Image) > 1 {
+		transparent = chooseTransparentColors(g, cfg, colorTransparent)
+	} else {
+		// A single frame has nothing to leave unpainted, so don't add an entry for it.
+		transparent = []int{findTransparentColor(g.Image[0].Palette)}
+	}
 
 	images, outDelays, outDisposal, err := deltaChain(ctx, chain{
 		frames:      g.Image,
