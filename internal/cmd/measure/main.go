@@ -85,6 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			"to search: p for the default matching, g for greedy, n for non-greedy without the greedy sweep")
 	var cfg frames.Config
 	flags.IntVar(&cfg.LossyMaxColors, "lossy-max-colors", 0, "see gifopt; not used by O0")
+	flags.IntVar(&cfg.LossyDropFrames, "lossy-drop-frames", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyColorTolerance, "lossy-color-tolerance", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyTransparencyTolerance, "lossy-transparency-tolerance", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.Concurrency, "concurrency", 0, "number of parallel workers (0 = runtime.NumCPU())")
@@ -149,14 +150,12 @@ func measure(w io.Writer, paths, names []string, cfg frames.Config) error {
 		}
 		framesTime += time.Since(start)
 		// What the optimized frames have to look like.
-		reference := original
-		if cfg.LossyMaxColors != 0 {
-			if reference, err = gifdecode.Decode(data, 0); err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
-			if err := frames.ReduceColors(context.Background(), reference, cfg.LossyMaxColors); err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
+		reference, err := gifdecode.Decode(data, 0)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if err := frames.Reference(context.Background(), reference, cfg); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
 		}
 
 		sizes := make([]int, len(settings))

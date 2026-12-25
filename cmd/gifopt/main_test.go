@@ -91,6 +91,7 @@ var allFlags = []struct {
 	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
 	{"lossy-force-transparent", []string{"-lossy-force-transparent"}, func(o *options) { o.frames.LossyForceTransparentColor = true }},
 	{"lossy-max-colors", []string{"-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyMaxColors = 64 }},
+	{"lossy-drop-frames", []string{"-lossy-drop-frames", "3"}, func(o *options) { o.frames.LossyDropFrames = 3 }},
 	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
 	{"lossy-transparency-tolerance", []string{"-lossy-transparency-tolerance", "4"}, func(o *options) { o.frames.LossyTransparencyTolerance = 4 }},
 	{"max-pixels", []string{"-max-pixels", "99"}, func(o *options) { o.frames.MaxPixels = 99 }},
@@ -280,6 +281,7 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 		{"verify", []string{"-verify", "-lossy-force-transparent"}, "renders differently"},
 		{"max pixels", []string{"-max-pixels", "10"}, "too many pixels"},
 		{"max colors", []string{"-lossy-max-colors", "1"}, "cannot reduce to 1 colors"},
+		{"drop frames", []string{"-lossy-drop-frames", "1"}, "cannot drop one of every 1 frames"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "out.gif")
@@ -305,6 +307,8 @@ func TestRunVerifyLossy(t *testing.T) {
 		{[]string{"-lossy-color-tolerance", "4", "-lossy-transparency-tolerance", "7"}, "of the 7 allowed"},
 		{[]string{"-lossy-max-colors", "16"}, "no visual differences, compared to the input reduced to 16 colors"},
 		{[]string{"-lossy-max-colors", "64", "-lossy-color-tolerance", "9"}, "of the 9 allowed"},
+		{[]string{"-lossy-drop-frames", "2"}, "no visual differences, compared to the input without one of every 2 frames"},
+		{[]string{"-lossy-drop-frames", "2", "-lossy-max-colors", "16"}, "reduced to 16 colors and without one of every 2 frames"},
 		{[]string{"-lossy-max-colors", "16", "-O", "0"}, "no visual differences\n"},
 	} {
 		stdout, _ := runCommand(t, 0, append(tc.args, "-verify", in)...)

@@ -42,11 +42,12 @@ const (
 type Options struct {
 	Level Level
 
-	// LossyMaxColors, LossyColorTolerance, LossyTransparencyTolerance and
+	// LossyMaxColors, LossyDropFrames, LossyColorTolerance, LossyTransparencyTolerance and
 	// LossyForceTransparentColor are the only settings that change what a viewer sees.
 	// They are off by default and never part of a Level; see frames.Config for what each
 	// permits.
 	LossyMaxColors             int
+	LossyDropFrames            int
 	LossyColorTolerance        int
 	LossyTransparencyTolerance int
 	LossyForceTransparentColor bool
@@ -75,6 +76,7 @@ var ErrTooManyPixels = giflimit.ErrTooManyPixels
 func (o Options) FramesConfig() frames.Config {
 	return frames.Config{
 		LossyMaxColors:             o.LossyMaxColors,
+		LossyDropFrames:            o.LossyDropFrames,
 		LossyColorTolerance:        o.LossyColorTolerance,
 		LossyTransparencyTolerance: o.LossyTransparencyTolerance,
 		LossyForceTransparentColor: o.LossyForceTransparentColor,

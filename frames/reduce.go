@@ -30,8 +30,7 @@ const minReducedColors = 2
 // Only palettes are replaced; pixels, timing and transparency stay as they are. Reducing the
 // colors of a GIF again with the same n does nothing.
 //
-// Optimize does this first when Config.LossyMaxColors is set. Calling it on a copy of the
-// input gives what the result has to look like.
+// Optimize does this first when Config.LossyMaxColors is set.
 //
 // If ctx is done first, it returns ctx.Err() and leaves g alone, as with any error.
 func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
@@ -57,7 +56,7 @@ func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
 		return err
 	}
 
-	replacements := make(map[color.RGBA]color.Color)
+	replacements := make(replacementColors)
 	reduce := func(pal color.Palette) color.Palette {
 		pal = slices.Clone(pal)
 		for i, c := range pal {
@@ -66,13 +65,7 @@ func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
 				continue
 			}
 			key := color.RGBAModel.Convert(c).(color.RGBA) //nolint:forcetypeassert // RGBAModel always returns RGBA.
-			replacement, ok := replacements[key]
-			if !ok {
-				k := nearestColor(chosen, [3]int32{int32(key.R), int32(key.G), int32(key.B)})
-				replacement = color.RGBA{R: uint8(chosen[k][0]), G: uint8(chosen[k][1]), B: uint8(chosen[k][2]), A: 255}
-				replacements[key] = replacement
-			}
-			pal[i] = replacement
+			pal[i] = replacements.get(key, chosen)
 		}
 		return pal
 	}
@@ -83,6 +76,20 @@ func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
 		g.Config.ColorModel = reduce(pal)
 	}
 	return nil
+}
+
+// replacementColors remembers which color replaces another.
+type replacementColors map[color.RGBA]color.RGBA
+
+// get returns the one of chosen that replaces c.
+func (r replacementColors) get(c color.RGBA, chosen [][3]int32) color.RGBA {
+	replacement, ok := r[c]
+	if !ok {
+		k := nearestColor(chosen, [3]int32{int32(c.R), int32(c.G), int32(c.B)})
+		replacement = color.RGBA{R: uint8(chosen[k][0]), G: uint8(chosen[k][1]), B: uint8(chosen[k][2]), A: 255}
+		r[c] = replacement
+	}
+	return replacement
 }
 
 func errColorLimit(n int) error {
@@ -101,6 +108,11 @@ func usesTransparency(ims []*image.Paletted) bool {
 	return false
 }
 
+// visibleBounds returns the part of the screen the frames of g cover.
+func visibleBounds(g *gif.GIF) image.Rectangle {
+	return gifcanvas.Bounds(g).Intersect(image.Rect(0, 0, math.MaxInt, math.MaxInt))
+}
+
 // weightedColor is a color and how much it matters.
 type weightedColor struct {
 	rgb    [3]int32
@@ -109,9 +121,6 @@ type weightedColor struct {
 
 // shownColors returns every color g shows, in a fixed order. Pixels are counted in what is
 // rendered, so a still background counts in every frame, whether or not it is stored in each.
-//
-// The weight of a color is the square root of its count. With the count itself, large areas
-// take nearly every color, and small details that stand out by their color lose it.
 func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 	const cacheBits = 12
 	// Counts are gathered in a small cache, because adding every pixel to the map is slow.
@@ -120,8 +129,7 @@ func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 		count int64
 	}
 	counts := make(map[uint32]int64)
-	screen := image.Rect(0, 0, math.MaxInt, math.MaxInt)
-	for _, canvas := range gifcanvas.Frames(g, gifcanvas.Bounds(g).Intersect(screen)) {
+	for _, canvas := range gifcanvas.Frames(g, visibleBounds(g)) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -146,6 +154,14 @@ func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 		}
 	}
 
+	return weighColors(counts), nil
+}
+
+// weighColors returns the colors with the given counts, keyed by 0xRRGGBB, in a fixed order.
+//
+// The weight of a color is the square root of its count. With the count itself, large areas
+// take nearly every color, and small details that stand out by their color lose it.
+func weighColors(counts map[uint32]int64) []weightedColor {
 	colors := make([]weightedColor, 0, len(counts))
 	for key, count := range counts {
 		colors = append(colors, weightedColor{
@@ -154,7 +170,7 @@ func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 		})
 	}
 	slices.SortFunc(colors, func(a, b weightedColor) int { return slices.Compare(a.rgb[:], b.rgb[:]) })
-	return colors, nil
+	return colors
 }
 
 // maxRefinements limits how often chooseColors improves its choice.

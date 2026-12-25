@@ -55,8 +55,8 @@ func (c visualCase) blockedBy(config string) string {
 const maxLossyDiffFraction = 0.01
 
 // configs is the matrix of optimizer settings every case runs through. All but those
-// with a Lossy field set must be lossless, and LossyMaxColors must be so compared to the
-// result of ReduceColors.
+// with a Lossy field set must be lossless, and all are compared to the input as
+// frames.Reference changes it.
 var configs = []struct {
 	name string
 	cfg  frames.Config
@@ -86,9 +86,11 @@ var configs = []struct {
 		DisableTransparencyBetweenFrames: true,
 		DisableFrameCompressibilityCheck: true,
 	}, tolerance: 40},
-	// The input reduced to as many colors is what has to come out.
+	// These have to come out as frames.Reference changes the input.
 	{name: "lossy-max-colors", cfg: frames.Config{LossyMaxColors: 4}},
 	{name: "lossy-max-colors-mixed", cfg: frames.Config{LossyMaxColors: 32, LossyColorTolerance: 12}, tolerance: 12},
+	{name: "lossy-drop-frames", cfg: frames.Config{LossyDropFrames: 2}},
+	{name: "lossy-drop-frames-mixed", cfg: frames.Config{LossyDropFrames: 3, LossyMaxColors: 16, LossyColorTolerance: 12}, tolerance: 12},
 	{name: "all-off", cfg: frames.Config{
 		DisableTransparencyBetweenFrames: true,
 		DisableFrameCompressibilityCheck: true,
@@ -307,16 +309,14 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 	subject := c.load(t)
 
 	refFrames := len(reference.Image)
+	if err := frames.Reference(t.Context(), reference, cfg); err != nil {
+		t.Fatal(err)
+	}
 	refDuration := gifdiff.Duration(reference)
 	refW, refH := reference.Config.Width, reference.Config.Height
 	canvasPixels := max(refW*refH, 1)
 
 	var problems []string
-	if n := cfg.LossyMaxColors; n != 0 {
-		if err := frames.ReduceColors(t.Context(), reference, n); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fail := func(format string, args ...any) {
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}

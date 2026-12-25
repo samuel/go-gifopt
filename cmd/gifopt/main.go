@@ -127,6 +127,9 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lossyMaxColors := flags.Int("lossy-max-colors", 0,
 		"LOSSY: reduce the whole animation to at most this many colors, 2 to 256, counting transparency as one (0=off). "+
 			"128 is hard to notice on most GIFs, 32 shows bands in smooth areas. Works with the tolerances")
+	lossyDropFrames := flags.Int("lossy-drop-frames", 0,
+		"LOSSY: drop one of every this many frames, 2 or more, and show the one before it for longer (0=off). "+
+			"2 halves the frame rate, 4 is much less noticeable")
 	lossyColor := flags.Int("lossy-color-tolerance", 0,
 		"LOSSY: draw a pixel in another palette color within this many steps per channel of the right one where that "+
 			"compresses better (0=off). Implies -lossy-transparency-tolerance of at least the same value. "+
@@ -169,7 +172,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
 			"(with a tolerance, on any pixel off by more than that). "+
-			"With -lossy-max-colors, the input is reduced to that many colors first")
+			"With -lossy-max-colors or -lossy-drop-frames, the result is compared to the input after that step")
 
 	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
@@ -220,6 +223,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.LossyForceTransparentColor = *lossyForceTransparent
 		case "lossy-max-colors":
 			animCfg.LossyMaxColors = *lossyMaxColors
+		case "lossy-drop-frames":
+			animCfg.LossyDropFrames = *lossyDropFrames
 		case "lossy-color-tolerance":
 			animCfg.LossyColorTolerance = *lossyColor
 		case "lossy-transparency-tolerance":
@@ -297,11 +302,20 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 	}
 
 	against := ""
-	if n := cfg.frames.LossyMaxColors; n != 0 && cfg.verify && cfg.optimizeFrames {
-		if err := frames.ReduceColors(ctx, reference, n); err != nil {
+	if cfg.verify && cfg.optimizeFrames {
+		if err := frames.Reference(ctx, reference, cfg.frames); err != nil {
 			return err
 		}
-		against = fmt.Sprintf(", compared to the input reduced to %d colors", n)
+		var steps []string
+		if n := cfg.frames.LossyMaxColors; n != 0 {
+			steps = append(steps, fmt.Sprintf("reduced to %d colors", n))
+		}
+		if n := cfg.frames.LossyDropFrames; n != 0 {
+			steps = append(steps, fmt.Sprintf("without one of every %d frames", n))
+		}
+		if len(steps) > 0 {
+			against = ", compared to the input " + strings.Join(steps, " and ")
+		}
 	}
 
 	printf("\n[1/2] Frame optimization\n")
@@ -322,7 +336,11 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		}
 		framesAfter := len(g.Image)
 		if dropped := framesBefore - framesAfter; dropped > 0 {
-			printf("      Frames: %d → %d (%d dropped as redundant)\n", framesBefore, framesAfter, dropped)
+			reason := " as redundant"
+			if cfg.frames.LossyDropFrames != 0 {
+				reason = ""
+			}
+			printf("      Frames: %d → %d (%d dropped%s)\n", framesBefore, framesAfter, dropped, reason)
 		} else {
 			printf("      Frames: %d (none redundant)\n", framesAfter)
 		}

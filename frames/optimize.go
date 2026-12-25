@@ -59,6 +59,9 @@ type Config struct {
 	// ReduceColors. The other settings then apply to the result, so a tolerance comes on top
 	// of the change this makes. Off (0) by default.
 	LossyMaxColors int
+	// LossyDropFrames, 2 or more, permits dropping one of every this many frames; see
+	// DropFrames. Off (0) by default.
+	LossyDropFrames int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
 	// no limit. Optimize needs up to about 45 bytes per pixel of that area, 60 with a tolerance, and a
@@ -67,6 +70,35 @@ type Config struct {
 	// Concurrency is the number of goroutines that compare ways of drawing a frame. 0 or
 	// negative defaults to runtime.NumCPU(). The output does not depend on it.
 	Concurrency int
+}
+
+func (c *Config) validate() error {
+	if n := c.LossyMaxColors; n != 0 && (n < minReducedColors || n > maxColors) {
+		return errColorLimit(n)
+	}
+	if n := c.LossyDropFrames; n != 0 && n < minDropInterval {
+		return errDropInterval(n)
+	}
+	return nil
+}
+
+// Reference changes g to what the result of Optimize with cfg has to look like: exactly, or
+// within the tolerances if there are any. It does what LossyMaxColors and LossyDropFrames
+// ask for, and nothing if neither is set. Optimize does the same first.
+func Reference(ctx context.Context, g *gif.GIF, cfg Config) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	if cfg.LossyMaxColors != 0 {
+		if err := ReduceColors(ctx, g, cfg.LossyMaxColors); err != nil {
+			return err
+		}
+	}
+	// With few colors already, no frame that takes over from a dropped one has too many.
+	if cfg.LossyDropFrames != 0 {
+		return DropFrames(ctx, g, cfg.LossyDropFrames)
+	}
+	return nil
 }
 
 // tolerance returns how many steps per channel a displayed pixel may be off by.
@@ -143,7 +175,7 @@ func Scale(g *gif.GIF, multiplier int) {
 //
 // If ctx is done before Optimize is, it returns ctx.Err(). ctx is checked between frames.
 // g may have been partly rewritten by then, but still renders the same, unless
-// LossyForceTransparentColor or LossyMaxColors is set.
+// LossyForceTransparentColor, LossyMaxColors or LossyDropFrames is set.
 //
 // Candidate sizes are compared with compress/lzw, so an encoder that compresses
 // worse than that may still produce a larger file. The output can use every disposal
@@ -152,8 +184,8 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	if err := validate(g); err != nil {
 		return err
 	}
-	if n := cfg.LossyMaxColors; n != 0 && (n < minReducedColors || n > maxColors) {
-		return errColorLimit(n)
+	if err := cfg.validate(); err != nil {
+		return err
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)
 	cfg.LossyColorTolerance = min(max(cfg.LossyColorTolerance, 0), 255)
@@ -163,10 +195,8 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	}
 	unshareImages(g)
 
-	if cfg.LossyMaxColors != 0 {
-		if err := ReduceColors(ctx, g, cfg.LossyMaxColors); err != nil {
-			return err
-		}
+	if err := Reference(ctx, g, cfg); err != nil {
+		return err
 	}
 
 	// The background color has to be resolved before the palettes are rewritten.
