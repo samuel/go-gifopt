@@ -99,8 +99,7 @@ type canvasDiff struct {
 	// rectangle means there is nothing to paint.
 	diff image.Rectangle
 	// erase is the smallest rectangle containing the differing pixels the target
-	// needs transparent. Only a DisposalBackground on the previous frame can clear
-	// them.
+	// needs transparent. Only a disposal of the previous frame can clear them.
 	erase image.Rectangle
 }
 
@@ -189,9 +188,8 @@ type deltaBuilder struct {
 	// cleared holds the canvas with the previous frame cleared.
 	cleared *gifcanvas.Canvas
 
-	// plain is the delta from the canvas as it is, and afterClear from cleared.
-	plain, afterClear delta
-	best              sizeRace
+	deltas [maxBases]delta // one for each basis
+	best   sizeRace
 	// sizers and matchers have one entry per worker. There are matchers only if there is a
 	// Config.LossyColorTolerance.
 	sizers   []lzwSizer
@@ -206,7 +204,7 @@ func newDeltaBuilder(cfg Config, bounds image.Rectangle) *deltaBuilder {
 	if workers <= 0 {
 		workers = runtime.NumCPU()
 	}
-	workers = min(workers, 2*len(candidates))
+	workers = min(workers, maxBases*len(candidates))
 	b := &deltaBuilder{
 		cfg:     cfg,
 		scratch: gifcanvas.NewRect(bounds),
@@ -248,70 +246,76 @@ var candidates = []candidate{
 	{similarColors, matchTolerant},
 }
 
+// basis is what a frame can be drawn over, depending on how the previous one is disposed of.
+type basis struct {
+	// disposal is that of the previous frame.
+	disposal byte
+	// canvas is what is then shown, except that clear is still to be cleared from it.
+	canvas *gifcanvas.Canvas
+	clear  image.Rectangle
+}
+
+// maxBases is the number of disposal methods.
+const maxBases = 3
+
 // minParallelPixels is the smallest frame worth starting goroutines for.
 const minParallelPixels = 1 << 12
 
-// build returns the frame that turns canvas into target when composited over it:
-// the difference rectangle painted with the target's colors, with unchanged pixels
-// made transparent where that compresses better. d must be diffCanvas(target, canvas).
-// orig is the input frame at this position, used only as a source of candidate
-// transparency, and may be nil.
-//
-// If prev is not empty, it is the rectangle of the previous frame, and build also tries
-// clearing it first. clearPrev reports whether that came out smaller, in which case the
-// returned frame needs it.
+// build returns the smallest frame that shows target when composited over one of bases,
+// and the index of that basis: the difference rectangle painted with the target's colors,
+// with unchanged pixels made transparent where that compresses better. On a tie, the first
+// basis wins. Only one of them can have something to clear. d must be the diffCanvas of
+// target and the first one. orig is the input frame at this position, used only as a source
+// of candidate transparency, and may be nil.
 //
 // A nil frame with ok true means there is nothing to paint. ok is false when there is no
-// such frame: a pixel would need erasing, the color of a pixel that has to be painted is
-// missing from the palette, or the frame fails verification. This check is what keeps
-// Optimize lossless.
-func (b *deltaBuilder) build(d canvasDiff, target, canvas *gifcanvas.Canvas, prev image.Rectangle, orig *image.Paletted, pal *paletteIndex) (out *image.Paletted, clearPrev, ok bool) {
-	if !d.erase.Empty() {
-		return nil, false, false
-	}
-	if d.diff.Empty() {
-		return nil, false, true
+// such frame: for every basis, a pixel would need erasing or the color of a pixel that has
+// to be painted is missing from the palette, or the frame fails verification. This check is
+// what keeps Optimize lossless.
+func (b *deltaBuilder) build(d canvasDiff, target *gifcanvas.Canvas, bases []basis, orig *image.Paletted, pal *paletteIndex) (out *image.Paletted, index int, ok bool) {
+	if d.erase.Empty() && d.diff.Empty() {
+		return nil, 0, true
 	}
 	workers := len(b.sizers)
-	if d.diff.Dx()*d.diff.Dy() < minParallelPixels {
+	if r := d.diff; r.Dx()*r.Dy() < minParallelPixels {
 		workers = 1
 	}
 
-	deltas := []*delta{&b.plain}
-	if !prev.Empty() {
-		deltas = append(deltas, &b.afterClear)
-	}
-	var painted [2]bool
-	parallel(workers, len(deltas), func(_, i int) {
-		dl := deltas[i]
-		if i == 0 {
-			dl.canvas, dl.canvasDiff = canvas, d
-		} else {
-			b.cleared.CopyFrom(canvas)
-			b.cleared.ClearRect(prev)
-			dl.canvas, dl.canvasDiff = b.cleared, diffCanvas(target, b.cleared, b.cfg.tolerance())
+	tol := b.cfg.tolerance()
+	var painted [maxBases]bool
+	parallel(workers, len(bases), func(_, i int) {
+		dl, base := &b.deltas[i], bases[i]
+		dl.canvas = base.canvas
+		if !base.clear.Empty() {
+			b.cleared.CopyFrom(base.canvas)
+			b.cleared.ClearRect(base.clear)
+			dl.canvas = b.cleared
 		}
-		painted[i] = dl.erase.Empty() && !dl.diff.Empty() && dl.paint(target, pal, b.cfg.tolerance())
+		dl.canvasDiff = d
+		if i > 0 {
+			dl.canvasDiff = diffCanvas(target, dl.canvas, tol)
+		}
+		painted[i] = dl.erase.Empty() && dl.paint(target, pal, tol)
 	})
-	if !painted[0] {
-		return nil, false, false
+	var usable []int
+	for i := range bases {
+		if !painted[i] {
+			continue
+		}
+		if b.deltas[i].diff.Empty() {
+			return nil, i, true
+		}
+		usable = append(usable, i)
 	}
-	if !painted[1] {
-		deltas = deltas[:1]
+	if len(usable) == 0 {
+		return nil, 0, false
 	}
 
-	b.race(workers, deltas, orig, pal)
-	index, pix := b.best.winner()
-	if index >= len(candidates) {
-		if out, ok := b.finish(deltas[1], pix, target, pal); ok {
-			return out, true, true
-		}
-		// Unreachable, because a delta always reproduces the target.
-		b.race(workers, deltas[:1], orig, pal)
-		_, pix = b.best.winner()
-	}
-	out, ok = b.finish(deltas[0], pix, target, pal)
-	return out, false, ok
+	b.race(workers, usable, orig, pal)
+	winner, pix := b.best.winner()
+	index = winner / len(candidates)
+	out, ok = b.finish(&b.deltas[index], pix, target, pal)
+	return out, index, ok
 }
 
 // finish turns the winning candidate for d into a frame, or returns false if the frame does
@@ -375,20 +379,21 @@ func (d *delta) paint(target *gifcanvas.Canvas, pal *paletteIndex, tol int) bool
 	return true
 }
 
-// race measures every candidate for each delta and leaves the smallest in b.best, where the
-// candidates for a second delta are numbered from len(candidates).
-func (b *deltaBuilder) race(workers int, deltas []*delta, orig *image.Paletted, pal *paletteIndex) {
+// race measures every candidate for the deltas of the given bases and leaves the smallest in
+// b.best, numbered basis*len(candidates) + candidate.
+func (b *deltaBuilder) race(workers int, bases []int, orig *image.Paletted, pal *paletteIndex) {
 	available := b.available(pal)
 	b.recycle(b.best.pix)
 	b.best.reset()
-	parallel(workers, len(deltas)*len(available), func(worker, i int) {
+	parallel(workers, len(bases)*len(available), func(worker, i int) {
 		// From last to first, because the last are the most likely to win, and a large
 		// candidate is abandoned sooner when there is a small one to compare it to.
 		c := available[len(available)-1-i%len(available)]
-		d, index := deltas[i/len(available)], i/len(available)*len(candidates)+c
-		if index >= len(candidates) && candidates[c].method == similarColors {
-			return // slow, and it almost never wins after a clear, which leaves more to paint
+		base := bases[i/len(available)]
+		if base != bases[0] && candidates[c].method == similarColors {
+			return // slow, and it almost never wins
 		}
+		d, index := &b.deltas[base], base*len(candidates)+c
 		pix := b.buffer(len(d.painted))
 		if !b.draw(worker, d, pix, candidates[c], orig, pal) {
 			b.recycle(pix)
@@ -621,7 +626,7 @@ type chain struct {
 // deltaBuilder.build) and the caller must leave the frames unchanged. The error is
 // ctx.Err(), which is checked before each frame.
 //
-// It allocates at most five canvases regardless of frame count, or six with a tolerance.
+// It allocates at most six canvases regardless of frame count, or seven with a tolerance.
 func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
 	images, delays, disposal, err = buildChain(ctx, c)
 	if images == nil && err == nil && c.cfg.tolerance() > 0 {
@@ -642,6 +647,12 @@ func buildChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 	var saved *gifcanvas.Canvas
 	// canvas is what the frames emitted so far actually render.
 	canvas := gifcanvas.NewRect(c.bounds)
+	// before is what canvas was before the last of those frames was drawn, which is what a
+	// DisposalPrevious on it would restore.
+	var before *gifcanvas.Canvas
+	if !c.cfg.DisableDisposalSelection {
+		before = gifcanvas.NewRect(c.bounds)
+	}
 	builder := newDeltaBuilder(c.cfg, c.bounds)
 	// shown is the target of the previous input frame. With a tolerance, canvas can
 	// differ from it, so an unchanged frame has to be recognized by comparing targets.
@@ -696,6 +707,9 @@ func buildChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 				delays = append(delays, c.delays[i])
 				disposal = append(disposal, gif.DisposalNone)
 				pals = append(pals, pals[last])
+				if before != nil {
+					before.CopyFrom(canvas)
+				}
 			}
 			advanceTarget(target, saved, frame, c.disposal[i])
 			continue
@@ -704,52 +718,54 @@ func buildChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 		pal := newPaletteIndex(frame.Palette, c.transparent[i])
 		d := diffCanvas(target, canvas, tol)
 
-		// Pixels the target needs transparent can only be cleared by the previous
-		// frame's disposal. Grow that frame to cover them and set it to
-		// DisposalBackground, then recompute the diff so anything else the clear
-		// removed is repainted.
-		forcedClear := false
-		if !d.erase.Empty() {
-			if len(images) == 0 {
-				// Unreachable: the canvas starts fully transparent.
-				return nil, nil, nil, nil
+		// The previous frame can be left in place, cleared, or taken back. Pixels the target
+		// needs transparent rule out the first. For the second, that frame is grown to
+		// cover them.
+		last := len(images) - 1
+		bases := append(make([]basis, 0, maxBases), basis{disposal: gif.DisposalNone, canvas: canvas})
+		var grown *image.Paletted
+		if last >= 0 && (before != nil || !d.erase.Empty()) {
+			var ok bool
+			if grown, ok = expandFrame(images[last], d.erase, canvas, pals[last]); ok {
+				bases = append(bases, basis{disposal: gif.DisposalBackground, canvas: canvas, clear: grown.Rect})
 			}
-			last := len(images) - 1
-			grown, ok := expandFrame(images[last], d.erase, canvas, pals[last])
-			if !ok {
-				return nil, nil, nil, nil
-			}
-			images[last] = grown
-			disposal[last] = gif.DisposalBackground
-			canvas.ClearRect(grown.Rect)
-			forcedClear = true
-			d = diffCanvas(target, canvas, tol)
+		}
+		// Taking back the first frame would be the same as clearing it, and decoders don't
+		// agree on what that does.
+		if last >= 1 && before != nil {
+			bases = append(bases, basis{disposal: gif.DisposalPrevious, canvas: before})
 		}
 
-		// Also try clearing the previous frame, and keep whichever compresses smaller.
-		var prev image.Rectangle
-		if !forcedClear && !c.cfg.DisableDisposalSelection && len(images) > 0 {
-			prev = images[len(images)-1].Rect
-		}
-		out, clearPrev, ok := builder.build(d, target, canvas, prev, frame, pal)
+		out, index, ok := builder.build(d, target, bases, frame, pal)
 		if !ok {
 			return nil, nil, nil, nil
 		}
-		if clearPrev {
-			last := len(images) - 1
-			disposal[last] = gif.DisposalBackground
-			canvas.ClearRect(images[last].Rect)
+		switch base := bases[index]; base.disposal {
+		case gif.DisposalBackground:
+			images[last], disposal[last] = grown, gif.DisposalBackground
+			canvas.ClearRect(grown.Rect)
+		case gif.DisposalPrevious:
+			disposal[last] = gif.DisposalPrevious
+			canvas.CopyFrom(before)
 		}
 
 		if out == nil {
-			// Nothing to paint, but the frame is still needed: it carries a delay or
-			// a pending clear. This also happens when every pixel is within the
-			// tolerance.
-			if out, ok = fillerFrame(target, canvas, pal); !ok {
+			// Nothing to paint, but the frame is still needed: it carries a delay, or the
+			// previous frame's disposal is what makes the change. This also happens when
+			// every pixel is within the tolerance. Only without a disposal does the filler
+			// have to show something new itself.
+			over := canvas
+			if index > 0 {
+				over = target
+			}
+			if out, ok = fillerFrame(target, over, pal); !ok {
 				return nil, nil, nil, nil
 			}
 		}
 
+		if before != nil {
+			before.CopyFrom(canvas)
+		}
 		canvas.Composite(out)
 		images = append(images, out)
 		delays = append(delays, c.delays[i])

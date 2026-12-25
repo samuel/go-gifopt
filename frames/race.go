@@ -6,7 +6,7 @@ import (
 )
 
 // maxEntrants is how many candidates a sizeRace can tell apart.
-const maxEntrants = 16
+const maxEntrants = 32
 
 // sizeRace finds the smallest of several candidates that are measured in any order, or at
 // once. Among equal sizes the lowest index wins, so the result does not depend on timing.

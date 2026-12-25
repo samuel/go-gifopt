@@ -180,8 +180,11 @@ what a GIF looks like:
   frames are merged only when the merged frame plays for the same time, so frames with
   these delays are kept.
 
-Input GIFs may use any of these disposal methods. The output only uses `DisposalNone`
-and `DisposalBackground`.
+Both input and output may use any of these disposal methods. The optimizer uses
+`DisposalPrevious` where something moves over a background that then doesn't need to be
+painted again, but never on the first frame, where decoders disagree on what it does. With
+`frames.Config.DisableDisposalSelection` the output only uses `DisposalNone`, and
+`DisposalBackground` where the animation needs it.
 
 Attribution
 -----------

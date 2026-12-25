@@ -121,7 +121,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	disableTransparency := flags.Bool("disable-transparency", false,
 		"don't make pixels that are unchanged from the previous frame transparent")
 	disableDisposalSelection := flags.Bool("disable-disposal-selection", false,
-		"don't try clearing the previous frame (DisposalBackground) to save space; clears the animation needs are still used")
+		"don't try clearing or undoing the previous frame (DisposalBackground, DisposalPrevious) to save space; clears the animation needs are still used")
 	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
 		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
 	lossyColor := flags.Int("lossy-color-tolerance", 0,

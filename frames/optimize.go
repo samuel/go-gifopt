@@ -24,7 +24,7 @@ type Config struct {
 	// DisableTransparencyBetweenFrames stops pixels unchanged from the previous
 	// frame being made transparent.
 	DisableTransparencyBetweenFrames bool
-	// DisableDisposalSelection stops trying DisposalBackground per frame and
+	// DisableDisposalSelection stops trying every disposal method per frame and
 	// keeping whichever compresses smaller. A disposal the animation requires,
 	// because the input clears part of the canvas, is still used.
 	DisableDisposalSelection bool
@@ -58,7 +58,7 @@ type Config struct {
 	LossyColorTolerance int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
-	// no limit. Optimize needs up to about 35 bytes per pixel of that area, and a
+	// no limit. Optimize needs up to about 45 bytes per pixel of that area, 60 with a tolerance, and a
 	// few per pixel of the frames.
 	MaxPixels int
 	// Concurrency is the number of goroutines that compare ways of drawing a frame. 0 or
@@ -143,8 +143,8 @@ func Scale(g *gif.GIF, multiplier int) {
 // LossyForceTransparentColor is set.
 //
 // Candidate sizes are compared with compress/lzw, so an encoder that compresses
-// worse than that may still produce a larger file. The output uses only
-// DisposalNone and DisposalBackground.
+// worse than that may still produce a larger file. The output can use every disposal
+// method, but DisposalPrevious only after the first frame, where decoders agree on it.
 func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	if g == nil || len(g.Image) == 0 {
 		return errors.New("frames: no images")

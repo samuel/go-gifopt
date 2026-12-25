@@ -284,7 +284,7 @@ func TestDeltaBuilder(t *testing.T) {
 		t.Helper()
 		pi := newPaletteIndex(pal, 3)
 		b := newDeltaBuilder(cfg, canvas.Rect)
-		frame, _, ok := b.build(diffCanvas(target, canvas, 0), target, canvas, image.Rectangle{}, nil, pi)
+		frame, _, ok := b.build(diffCanvas(target, canvas, 0), target, []basis{{canvas: canvas}}, nil, pi)
 		return frame, ok
 	}
 
