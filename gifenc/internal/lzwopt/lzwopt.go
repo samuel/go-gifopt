@@ -38,7 +38,7 @@ type Options struct {
 	// stay on with it: it costs 30% of the encoding time for 0.2% in size, and
 	// prevents non-greedy matching from compressing worse than plain greedy. To go
 	// faster, turn NonGreedy off instead, which is three times cheaper than the pair
-	// and costs about 0.7% in size.
+	// and costs about 0.8% in size.
 	SmartGreedy bool
 	// StartWithClearCode prepends an initial clear code (required by most decoders, default true).
 	StartWithClearCode bool
@@ -63,10 +63,10 @@ func DefaultOptions() Options {
 // autoAlignmentPositions is the default for Options.AlignmentPositions. Frames no
 // larger than this are searched at every byte.
 //
-// It is the knee of the measured curve: over the corpus it comes within 0.78% of
-// searching 2048 positions for 7.7x less time, and the size saved per extra second of
-// encoding falls more than tenfold from 128 to 256 positions to 512 to 2048.
-const autoAlignmentPositions = 256
+// It is the knee of the measured curve: over the corpus it comes within 0.65% of
+// searching 2048 positions for 13x less time, and the size saved per extra second of
+// encoding falls threefold from 64 to 128 positions to 128 to 256, and keeps falling.
+const autoAlignmentPositions = 128
 
 // resolveAlignment returns the search granularity for n bytes of input, expanding a
 // non-positive alignment into one that sweeps about positions candidates.

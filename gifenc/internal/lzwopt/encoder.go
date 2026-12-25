@@ -247,9 +247,13 @@ func isRun(b []byte) bool {
 // non-nil; otherwise only their cost is counted. isFinal terminates the block with EOS
 // rather than a clear code.
 //
-// When scan is non-nil, the block is a DP sweep candidate: every token boundary that is
-// a multiple of alignment, or the end of the data, is recorded in scan as a place the
-// block could end. alignment must then be > 0.
+// When scan is non-nil, the block is a DP sweep candidate: every multiple of alignment it
+// reaches, and the end of the data, is recorded in scan as a place the block could end.
+// Ending there cuts the last token short if need be, which costs the same bits, because
+// every prefix of a dictionary string is in the dictionary too. alignment must then be > 0.
+//
+// Tokens are chosen by looking past the end of the block, so that a block takes exactly as
+// many bits as the scan that chose its end counted.
 //
 // maxTokens bounds how many tokens of a candidate are scanned, 0 meaning to the end of
 // the data. The scan never stops before one split has been recorded, so every swept
@@ -267,8 +271,7 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 	if alignment <= 0 {
 		alignment = 1
 	}
-	// boundary is the first multiple of alignment not yet passed, so split positions
-	// can be checked for alignment without a division per token.
+	// boundary is the first multiple of alignment not yet recorded as a split.
 	boundary := (from/alignment + 1) * alignment
 
 	codeSize := e.minCodeSize + 1
@@ -307,7 +310,7 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 
 	pos := from
 	for pos < end {
-		remaining := end - pos
+		remaining := n - pos
 		var matchLen, code int
 		if pos == aheadPos {
 			matchLen, code = aheadLen, aheadCode
@@ -323,7 +326,7 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 			// rarely helps and can hurt, so skip unless SplitRuns is set.
 			if opts.SplitRuns || !isRun(e.data[pos:pos+matchLen]) {
 				q := pos + matchLen
-				aheadLen, aheadCode = e.matchAt(q, end-q)
+				aheadLen, aheadCode = e.matchAt(q, n-q)
 				aheadPos = q
 				choice := matchLen
 				// A shorter match has to reach need to be taken. Its total cannot
@@ -337,7 +340,7 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 					if t := need - shorter; t > int(e.maxLenFrom[e.data[q]]) || (useStrings && !e.hasString(q, t)) {
 						continue
 					}
-					next, nextCode := e.matchAt(q, end-q)
+					next, nextCode := e.matchAt(q, n-q)
 					if shorter+next >= need {
 						need = shorter + next + minImprove
 						choice = shorter
@@ -350,6 +353,10 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 					numNongreedy++
 				}
 			}
+		}
+
+		if pos+matchLen > end {
+			matchLen, code = e.matchAt(pos, end-pos)
 		}
 
 		if bs != nil {
@@ -383,7 +390,7 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 				// The new entry extends the lookahead walk if that walk stopped at
 				// code for want of exactly this child. It has no children of its
 				// own, so the walk cannot get further.
-				if aheadPos == next && aheadCode == code && aheadPos+aheadLen < end && e.data[aheadPos+aheadLen] == sym {
+				if aheadPos == next && aheadCode == code && aheadPos+aheadLen < n && e.data[aheadPos+aheadLen] == sym {
 					aheadLen++
 					aheadCode = e.dictSize
 				}
@@ -410,29 +417,20 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 			codeSize++
 		}
 
-		// Record ending the block at splitPos. This runs after the dictionary update so
-		// codeSize reflects any increment this token triggered: the terminator is
-		// emitted after the last real code, where the decoder's width matches the
-		// post-increment value.
+		// Record every place the block could end within this token. This runs after the
+		// dictionary update so codeSize reflects any increment this token triggered: the
+		// terminator is emitted after the last real code, where the decoder's width
+		// matches the post-increment value.
 		if scan != nil {
-			splitPos := pos + matchLen
-			aligned := false
-			if splitPos >= boundary {
-				if splitPos == boundary {
-					aligned = true
-					boundary += alignment
-				} else {
-					aligned = splitPos%alignment == 0
-					boundary = (splitPos/alignment + 1) * alignment
-				}
+			s := split{bits: numBits + codeSize, tokens: numTokens, nongreedy: numNongreedy}
+			tokenEnd := pos + matchLen
+			for ; boundary <= tokenEnd; boundary += alignment {
+				s.pos = boundary
+				scan.splits = append(scan.splits, s)
 			}
-			if aligned || splitPos == n {
-				scan.splits = append(scan.splits, split{
-					pos:       splitPos,
-					bits:      numBits + codeSize,
-					tokens:    numTokens,
-					nongreedy: numNongreedy,
-				})
+			if tokenEnd == n && n%alignment != 0 {
+				s.pos = n
+				scan.splits = append(scan.splits, s)
 			}
 		}
 

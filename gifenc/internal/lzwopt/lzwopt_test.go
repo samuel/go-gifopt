@@ -412,6 +412,90 @@ func TestDPSplit(t *testing.T) {
 	}
 }
 
+// TestBlockCanEndAnywhere checks every place a scan says a block can end, which is mostly
+// in the middle of a token: the block has to take exactly the bits the scan counted, and
+// decode to the data up to there.
+func TestBlockCanEndAnywhere(t *testing.T) {
+	greedy := DefaultOptions()
+	greedy.NonGreedy = false
+	splitRuns := DefaultOptions()
+	splitRuns.SplitRuns = true
+	configs := map[string]Options{"greedy": greedy, "non-greedy": DefaultOptions(), "split-runs": splitRuns}
+
+	for minCodeSize := 2; minCodeSize <= 8; minCodeSize++ {
+		// Repeated stretches make long tokens, and the changes between them short ones.
+		data := make([]byte, 400)
+		for i := range data {
+			data[i] = byte((i%23*(i/90+1) + i/150) % (1 << minCodeSize))
+		}
+		copy(data[200:], bytes.Repeat([]byte{1}, 100))
+
+		for name, opts := range configs {
+			for _, maxDict := range []int{0, 1<<minCodeSize + 20} {
+				t.Run(fmt.Sprintf("%s/bits=%d/max-dict=%d", name, minCodeSize, maxDict), func(t *testing.T) {
+					enc := newLZWEncoder(data, minCodeSize, maxDict)
+					defer enc.release()
+					if opts.NonGreedy {
+						enc.prefix = prefixHashes(data)
+					}
+					for _, from := range []int{0, 150} {
+						var scan scanResult
+						enc.encodeBlock(from, 0, nil, true, opts, &scan, 1, 0)
+						if got, want := len(scan.splits), len(data)-from; got != want {
+							t.Fatalf("from %d: %d splits, want one for each of %d positions", from, got, want)
+						}
+						for i, s := range scan.splits {
+							if want := from + i + 1; s.pos != want {
+								t.Fatalf("from %d: split %d is at %d, want %d", from, i, s.pos, want)
+							}
+							var bs BitStream
+							enc.encodeBlock(from, s.pos-from, &bs, true, opts, nil, 0, 0)
+							if bs.Len() != s.bits {
+								t.Errorf("block %d:%d takes %d bits, but the scan counted %d", from, s.pos, bs.Len(), s.bits)
+							}
+							r := lzw.NewReader(bytes.NewReader(stripGIFSubBlocks(bs.ToGIFSubBlocks())), lzw.LSB, minCodeSize)
+							decoded, err := io.ReadAll(r)
+							if err != nil {
+								t.Fatalf("block %d:%d: %v", from, s.pos, err)
+							}
+							if !bytes.Equal(decoded, data[from:s.pos]) {
+								t.Fatalf("block %d:%d does not decode to the data", from, s.pos)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestScanRecordsAlignedSplits checks that a scan offers every multiple of the alignment,
+// and the end of the data, exactly once.
+func TestScanRecordsAlignedSplits(t *testing.T) {
+	// One color, so tokens grow long enough to cross several multiples at once.
+	data := make([]byte, 1000)
+	for _, tc := range []struct {
+		alignment int
+		want      []int
+	}{
+		{250, []int{500, 750, 1000}},
+		{300, []int{600, 900, 1000}},
+		{2000, []int{1000}},
+	} {
+		enc := newLZWEncoder(data, 2, 0)
+		var scan scanResult
+		enc.encodeBlock(300, 0, nil, true, Options{}, &scan, tc.alignment, 0)
+		enc.release()
+		var got []int
+		for _, s := range scan.splits {
+			got = append(got, s.pos)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("alignment %d: splits at %v, want %v", tc.alignment, got, tc.want)
+		}
+	}
+}
+
 // TestMatchesStdLZW verifies that for small inputs (dict never fills), our
 // greedy encoder produces output that decodes to the same data as the standard encoder.
 func TestMatchesStdLZW(t *testing.T) {
