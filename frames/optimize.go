@@ -35,9 +35,9 @@ type Config struct {
 	LossyForceTransparentColor bool
 	// LossyTransparencyTolerance permits leaving a pixel unpainted when the canvas
 	// already shows a color within this many steps per channel of the wanted one,
-	// so a displayed pixel can be off by that much. Off (0) by default. Frame
-	// count, timing and palettes are unaffected, and the error does not accumulate
-	// because each comparison is against what the output renders.
+	// so a displayed pixel can be off by that much. Off (0) by default. Timing is
+	// unaffected, and the error does not accumulate because each comparison is
+	// against what the output renders.
 	//
 	// It helps animations made from video and does nothing for flat, cartoon-like
 	// ones, whose palettes are too coarse for a small tolerance to matter. Over the
@@ -45,6 +45,17 @@ type Config struct {
 	// side by side. A tolerance slows optimization, because every candidate is built
 	// both exactly and tolerantly.
 	LossyTransparencyTolerance int
+	// LossyColorTolerance permits drawing a pixel in another palette color within this
+	// many steps per channel of the wanted one, where that makes the pixels repeat and
+	// so compress better. It implies a LossyTransparencyTolerance of at least the same
+	// value, or every pixel drawn in a wrong color would have to be drawn again in the
+	// next frame. A displayed pixel can be off by the larger of the two. Off (0) by
+	// default.
+	//
+	// It helps most where LossyTransparencyTolerance finds little to do, as in a GIF
+	// with few frames or a new palette in each. It adds little to one that is mostly
+	// still, and nothing if the palette has no two colors this close.
+	LossyColorTolerance int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
 	// no limit. Optimize needs up to about 35 bytes per pixel of that area, and a
@@ -53,6 +64,11 @@ type Config struct {
 	// Concurrency is the number of goroutines that compare ways of drawing a frame. 0 or
 	// negative defaults to runtime.NumCPU(). The output does not depend on it.
 	Concurrency int
+}
+
+// tolerance returns how many steps per channel a displayed pixel may be off by.
+func (c *Config) tolerance() int {
+	return max(c.LossyTransparencyTolerance, c.LossyColorTolerance)
 }
 
 // ErrTooManyPixels is returned, wrapped, for a GIF over Config.MaxPixels.
@@ -116,7 +132,7 @@ func Scale(g *gif.GIF, multiplier int) {
 //
 // Every candidate frame is verified against a rendering of the input before it is
 // accepted. If a difference cannot be expressed, the frames are left as they are
-// rather than approximated. The exceptions are the two Config fields whose names
+// rather than approximated. The exceptions are the Config fields whose names
 // begin with Lossy, both off by default.
 //
 // An invalid GIF, such as one with a nil image or a pixel outside its palette, is an
@@ -142,6 +158,7 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 		}
 	}
 	cfg.LossyTransparencyTolerance = min(max(cfg.LossyTransparencyTolerance, 0), 255)
+	cfg.LossyColorTolerance = min(max(cfg.LossyColorTolerance, 0), 255)
 	clipToScreen(g)
 	if err := checkSize(g, cfg.MaxPixels); err != nil {
 		return err
@@ -184,7 +201,7 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	}
 	g.Disposal = disposal
 
-	if len(g.Image) > 1 {
+	if len(g.Image) > 1 || cfg.LossyColorTolerance > 0 {
 		if err := rebuildFrames(ctx, g, cfg, colorTransparent); err != nil {
 			return err
 		}

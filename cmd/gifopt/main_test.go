@@ -90,6 +90,7 @@ var allFlags = []struct {
 	{"disable-transparency", []string{"-disable-transparency"}, func(o *options) { o.frames.DisableTransparencyBetweenFrames = true }},
 	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
 	{"lossy-force-transparent", []string{"-lossy-force-transparent"}, func(o *options) { o.frames.LossyForceTransparentColor = true }},
+	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
 	{"lossy-transparency-tolerance", []string{"-lossy-transparency-tolerance", "4"}, func(o *options) { o.frames.LossyTransparencyTolerance = 4 }},
 	{"max-pixels", []string{"-max-pixels", "99"}, func(o *options) { o.frames.MaxPixels = 99 }},
 	{"lzw-alignment", []string{"-lzw-alignment", "77"}, func(o *options) { o.lzw.Alignment = 77 }},
@@ -293,9 +294,18 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 
 func TestRunVerifyWithTolerance(t *testing.T) {
 	in, _ := save(t, giftest.ByName("full-256-palette"))
-	stdout, _ := runCommand(t, 0, "-verify", "-lossy-transparency-tolerance", "8", in)
-	if !strings.Contains(stdout, "of the 8 allowed") {
-		t.Errorf("the report does not give the tolerance:\n%s", stdout)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-lossy-transparency-tolerance", "8"}, "of the 8 allowed"},
+		{[]string{"-lossy-color-tolerance", "9"}, "of the 9 allowed"},
+		{[]string{"-lossy-color-tolerance", "4", "-lossy-transparency-tolerance", "7"}, "of the 7 allowed"},
+	} {
+		stdout, _ := runCommand(t, 0, append(tc.args, "-verify", in)...)
+		if !strings.Contains(stdout, tc.want) {
+			t.Errorf("%v: the report lacks %q:\n%s", tc.args, tc.want, stdout)
+		}
 	}
 }
 

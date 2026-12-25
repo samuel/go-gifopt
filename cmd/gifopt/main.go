@@ -124,6 +124,10 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"don't try clearing the previous frame (DisposalBackground) to save space; clears the animation needs are still used")
 	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
 		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
+	lossyColor := flags.Int("lossy-color-tolerance", 0,
+		"LOSSY: draw a pixel in another palette color within this many steps per channel of the right one where that "+
+			"compresses better (0=off). Implies -lossy-transparency-tolerance of at least the same value. "+
+			"8 is hard to notice, 16 loses fine detail")
 	lossyTolerance := flags.Int("lossy-transparency-tolerance", 0,
 		"LOSSY: leave a pixel unpainted when the canvas already shows a color within this many steps per channel (0=off). "+
 			"Mainly helps GIFs made from video: 4 is hard to notice, 8 saves much more but is visible side by side")
@@ -161,7 +165,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
-			"(with -lossy-transparency-tolerance, on any pixel off by more than the tolerance)")
+			"(with a tolerance, on any pixel off by more than that)")
 
 	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
@@ -210,6 +214,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.DisableDisposalSelection = *disableDisposalSelection
 		case "lossy-force-transparent":
 			animCfg.LossyForceTransparentColor = *lossyForceTransparent
+		case "lossy-color-tolerance":
+			animCfg.LossyColorTolerance = *lossyColor
 		case "lossy-transparency-tolerance":
 			animCfg.LossyTransparencyTolerance = *lossyTolerance
 		case "max-pixels":
@@ -386,27 +392,13 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 			return fmt.Errorf("verifying: the result did not decode: %w", err)
 		}
 		res := gifdiff.Compare(reference, out)
-		if tol := cfg.frames.LossyTransparencyTolerance; tol > 0 {
-			// Pixels may differ, so check that none is off by more than the tolerance
-			// and that structure and timing are unchanged.
-			if res.SizeA != res.SizeB || res.StatesA != res.StatesB {
-				return fmt.Errorf("verifying: the tolerance changed the animation's structure:\n  %s",
-					strings.Join(res.VisualMessages(), "\n  "))
-			}
-			worst := 0
-			for _, d := range res.Diffs {
-				if d.TimingDiffers() {
-					return fmt.Errorf("verifying: the tolerance changed the animation's timing:\n  %s",
-						strings.Join(res.VisualMessages(), "\n  "))
-				}
-				worst = max(worst, d.MaxDelta)
-			}
-			if worst > tol {
-				return fmt.Errorf("verifying: a pixel is off by %d per channel, over the tolerance of %d",
-					worst, tol)
+		if tol := max(cfg.frames.LossyTransparencyTolerance, cfg.frames.LossyColorTolerance); tol > 0 {
+			if beyond := res.Beyond(tol); beyond.HasVisualDiff() {
+				return fmt.Errorf("verifying: the result differs by more than the tolerance of %d:\n  %s",
+					tol, strings.Join(beyond.VisualMessages(), "\n  "))
 			}
 			printf("  Verified:    pixels off by up to %d of the %d allowed, structure and timing unchanged\n",
-				worst, tol)
+				res.MaxDelta(), tol)
 		} else if res.HasVisualDiff() {
 			return fmt.Errorf("verifying: the result renders differently:\n  %s",
 				strings.Join(res.VisualMessages(), "\n  "))

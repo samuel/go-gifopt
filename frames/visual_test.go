@@ -54,8 +54,8 @@ func (c visualCase) blockedBy(config string) string {
 // before it counts as a bug rather than a tradeoff.
 const maxLossyDiffFraction = 0.01
 
-// configs is the matrix of optimizer settings every case runs through. All but the
-// two named Lossy must be lossless.
+// configs is the matrix of optimizer settings every case runs through. All but those
+// with a Lossy field set must be lossless.
 var configs = []struct {
 	name string
 	cfg  frames.Config
@@ -63,9 +63,8 @@ var configs = []struct {
 	// bounded by maxLossyDiffFraction rather than failing outright.
 	lossy bool
 	// tolerance, when set, bounds differences by magnitude instead of by count: no
-	// pixel may be off by more than this in any channel. This matches what
-	// LossyTransparencyTolerance guarantees; it does not limit how many pixels
-	// change.
+	// pixel may be off by more than this in any channel. This matches what the
+	// tolerance settings guarantee; they don't limit how many pixels change.
 	tolerance int
 }{
 	{name: "default", cfg: frames.Config{}},
@@ -79,6 +78,13 @@ var configs = []struct {
 	// stays bounded by it, never accumulates, and leaves structure and timing
 	// untouched.
 	{name: "lossy-tolerance", cfg: frames.Config{LossyTransparencyTolerance: 4}, tolerance: 4},
+	{name: "lossy-color", cfg: frames.Config{LossyColorTolerance: 8}, tolerance: 8},
+	{name: "lossy-mixed", cfg: frames.Config{LossyColorTolerance: 4, LossyTransparencyTolerance: 12}, tolerance: 12},
+	{name: "lossy-color-paint-all", cfg: frames.Config{
+		LossyColorTolerance:              40,
+		DisableTransparencyBetweenFrames: true,
+		DisableFrameCompressibilityCheck: true,
+	}, tolerance: 40},
 	{name: "all-off", cfg: frames.Config{
 		DisableTransparencyBetweenFrames: true,
 		DisableFrameCompressibilityCheck: true,
@@ -322,25 +328,12 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 				res := gifdiff.Compare(reference, out)
 				switch {
 				case tolerance > 0:
-					// Structure and timing must be untouched: the tolerance decides
-					// which pixels are painted, nothing else.
-					if res.SizeA != res.SizeB || res.StatesA != res.StatesB {
-						for _, m := range res.VisualMessages() {
-							fail("structural change under a tolerance: %s", m)
-						}
+					// Structure and timing must be untouched: a tolerance decides how
+					// pixels are painted, nothing else.
+					for _, m := range res.Beyond(tolerance).VisualMessages() {
+						fail("difference beyond the tolerance of %d: %s", tolerance, m)
 					}
-					worst := 0
-					for _, d := range res.Diffs {
-						if d.TimingDiffers() {
-							fail("tolerance changed timing: state %d shown for %dcs vs %dcs",
-								d.Index, d.DelayA, d.DelayB)
-						}
-						worst = max(worst, d.MaxDelta)
-					}
-					if worst > tolerance {
-						fail("a pixel is off by %d per channel, over the tolerance of %d",
-							worst, tolerance)
-					} else if worst > 0 {
+					if worst := res.MaxDelta(); worst > 0 {
 						t.Logf("pixels off by up to %d of the %d allowed", worst, tolerance)
 					}
 				case !lossy:

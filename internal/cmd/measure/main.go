@@ -83,14 +83,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	names := flags.String("settings", "O1,O2",
 		"comma-separated settings: O0 to O3 for a gifopt level, or a letter and a number of block starts "+
 			"to search: p for the default matching, g for greedy, n for non-greedy without the greedy sweep")
-	concurrency := flags.Int("concurrency", 0, "number of parallel workers (0 = runtime.NumCPU())")
+	var cfg frames.Config
+	flags.IntVar(&cfg.LossyColorTolerance, "lossy-color-tolerance", 0, "see gifopt; not used by O0")
+	flags.IntVar(&cfg.LossyTransparencyTolerance, "lossy-transparency-tolerance", 0, "see gifopt; not used by O0")
+	flags.IntVar(&cfg.Concurrency, "concurrency", 0, "number of parallel workers (0 = runtime.NumCPU())")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if err := measure(stdout, flags.Args(), strings.Split(*names, ","), *concurrency); err != nil {
+	if err := measure(stdout, flags.Args(), strings.Split(*names, ","), cfg); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err) //nolint:errcheck // there is nowhere left to report to
 		return 1
 	}
@@ -98,7 +101,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // measure writes a table with a row for each file and a column for each setting.
-func measure(w io.Writer, paths, names []string, concurrency int) error {
+func measure(w io.Writer, paths, names []string, cfg frames.Config) error {
 	if len(paths) == 0 {
 		return errors.New("no input files")
 	}
@@ -140,7 +143,7 @@ func measure(w io.Writer, paths, names []string, concurrency int) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		start := time.Now()
-		if err := frames.Optimize(context.Background(), optimized, frames.Config{Concurrency: concurrency}); err != nil {
+		if err := frames.Optimize(context.Background(), optimized, cfg); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		framesTime += time.Since(start)
@@ -152,7 +155,7 @@ func measure(w io.Writer, paths, names []string, concurrency int) error {
 				g = optimized
 			}
 			start := time.Now()
-			sizes[i], err = encodedSize(g, original, s.lzw, concurrency, func() { times[i] += time.Since(start) })
+			sizes[i], err = encodedSize(g, original, s.lzw, cfg, func() { times[i] += time.Since(start) })
 			if err != nil {
 				return fmt.Errorf("%s at %s: %w", path, s.name, err)
 			}
@@ -173,10 +176,11 @@ func measure(w io.Writer, paths, names []string, concurrency int) error {
 	return err
 }
 
-// encodedSize encodes g, calls encoded, and checks that the result renders like original.
-func encodedSize(g, original *gif.GIF, lzw gifenc.LZWOptions, concurrency int, encoded func()) (int, error) {
+// encodedSize encodes g, calls encoded, and checks that the result renders like original,
+// within the tolerance in cfg.
+func encodedSize(g, original *gif.GIF, lzw gifenc.LZWOptions, cfg frames.Config, encoded func()) (int, error) {
 	var buf bytes.Buffer
-	err := gifenc.EncodeAll(context.Background(), &buf, g, &gifenc.Options{LZW: &lzw, Concurrency: concurrency})
+	err := gifenc.EncodeAll(context.Background(), &buf, g, &gifenc.Options{LZW: &lzw, Concurrency: cfg.Concurrency})
 	encoded()
 	if err != nil {
 		return 0, err
@@ -185,7 +189,8 @@ func encodedSize(g, original *gif.GIF, lzw gifenc.LZWOptions, concurrency int, e
 	if err != nil {
 		return 0, fmt.Errorf("the result did not decode: %w", err)
 	}
-	if res := gifdiff.Compare(original, out); res.HasVisualDiff() {
+	tol := max(cfg.LossyColorTolerance, cfg.LossyTransparencyTolerance)
+	if res := gifdiff.Compare(original, out).Beyond(tol); res.HasVisualDiff() {
 		return 0, fmt.Errorf("the result renders differently: %s", strings.Join(res.VisualMessages(), "; "))
 	}
 	return buf.Len(), nil

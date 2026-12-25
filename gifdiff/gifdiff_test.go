@@ -382,3 +382,25 @@ func TestCompareMemory(t *testing.T) {
 		t.Errorf("allocated %d bytes, more than 10 canvases of the painted area", used)
 	}
 }
+
+func TestBeyond(t *testing.T) {
+	res := gifdiff.Result{Diffs: []gifdiff.StateDiff{
+		{Index: 0, DiffPixels: 3, MaxDelta: 4},
+		{Index: 1, DiffPixels: 1, MaxDelta: 5},
+		{Index: 2, DelayA: 1, DelayB: 2},
+	}}
+	if got := res.MaxDelta(); got != 5 {
+		t.Errorf("MaxDelta: got %d, want 5", got)
+	}
+	for tol, want := range map[int]int{0: 3, 3: 3, 4: 2, 5: 1, 255: 1} {
+		if got := len(res.Beyond(tol).Diffs); got != want {
+			t.Errorf("Beyond(%d): got %d states, want %d", tol, got, want)
+		}
+	}
+	if len(res.Diffs) != 3 {
+		t.Error("Beyond changed the result it was called on")
+	}
+	if !(gifdiff.Result{StatesA: 1, StatesB: 2}).Beyond(255).HasVisualDiff() {
+		t.Error("a missing state must be a difference at any tolerance")
+	}
+}

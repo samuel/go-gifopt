@@ -76,51 +76,6 @@ func findTransparentColor(pal []color.Color) int {
 	return -1
 }
 
-// minOpaqueRect returns the smallest rectangle containing every opaque pixel.
-func minOpaqueRect(im *image.Paletted) image.Rectangle {
-	minY := 0
-minYLoop:
-	for ; minY < im.Rect.Dy(); minY++ {
-		for x := range im.Bounds().Dx() {
-			if !isColorTransparent(im.Palette[im.Pix[minY*im.Stride+x]]) {
-				break minYLoop
-			}
-		}
-	}
-	if minY == im.Rect.Dy() {
-		// No opaque pixels.
-		return image.Rect(0, 0, 0, 0)
-	}
-	maxY := im.Rect.Dy()
-maxYLoop:
-	for ; maxY > minY; maxY-- {
-		for x := range im.Bounds().Dx() {
-			if !isColorTransparent(im.Palette[im.Pix[(maxY-1)*im.Stride+x]]) {
-				break maxYLoop
-			}
-		}
-	}
-	minX := 0
-minXLoop:
-	for ; minX < im.Rect.Dx(); minX++ {
-		for y := minY; y < maxY; y++ {
-			if !isColorTransparent(im.Palette[im.Pix[y*im.Stride+minX]]) {
-				break minXLoop
-			}
-		}
-	}
-	maxX := im.Rect.Dx()
-maxXLoop:
-	for ; maxX > minX; maxX-- {
-		for y := minY; y < maxY; y++ {
-			if !isColorTransparent(im.Palette[im.Pix[y*im.Stride+(maxX-1)]]) {
-				break maxXLoop
-			}
-		}
-	}
-	return image.Rect(minX+im.Rect.Min.X, minY+im.Rect.Min.Y, maxX+im.Rect.Min.X, maxY+im.Rect.Min.Y)
-}
-
 // dedupeImagePalette replaces duplicate palette entries with removedColor and points
 // their pixels at the first occurrence. Every transparent pixel is pointed at the first
 // transparent entry of the result, because a GIF frame can declare only one.

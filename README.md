@@ -68,14 +68,16 @@ go install samuelks.com/gifopt/cmd/gifdiff@latest
 
 gifopt -verify animation.gif     # writes animation_opt.gif
 gifopt -O 3 animation.gif        # much slower, about 0.2% smaller
+gifopt -lossy-color-tolerance 8 animation.gif  # smaller, with slightly wrong colors
 gifdiff a.gif b.gif              # do these two render the same?
 ```
 
 The lossless guarantee
 ----------------------
 
-The output of `gifopt.Optimize` always looks exactly like the input. Every other
-behavior of the library can change; this one cannot.
+Unless you turn on a setting with "Lossy" in its name, the output of `gifopt.Optimize`
+always looks exactly like the input. Every other behavior of the library can change; this
+one cannot.
 
 The guarantee is checked, not assumed, in two places:
 
@@ -85,13 +87,13 @@ The guarantee is checked, not assumed, in two places:
   no palette slot is free to mark a pixel transparent, the optimizer leaves the frames
   as they were instead of approximating them.
 - **In the tests.** `frames/visual_test.go` optimizes every test fixture and every GIF
-  in `frames/testdata/` under six configurations. Each result is encoded, decoded, and
+  in `frames/testdata/` under ten configurations. Each result is encoded, decoded, and
   compared to the input by what it renders. `frames/fuzz_test.go` does the same with
   thousands of random GIFs, and can search for more as a Go fuzz target. Both encoders
   are also tested on their own, so a failure points to either the optimizer or the
   encoder.
 
-Two settings can change pixels. Both are off by default, and both have "Lossy" in
+Three settings can change pixels. All are off by default, and all have "Lossy" in
 their names:
 
 - `frames.Config.LossyForceTransparentColor`: when a frame's palette is full, remaps
@@ -100,8 +102,14 @@ their names:
 - `frames.Config.LossyTransparencyTolerance`: lets a frame skip a pixel when the canvas
   is already within N steps per channel of the color the frame wants. A pixel can be
   off by up to N. The error does not build up over frames, because each frame is
-  compared to what the output actually shows, not to the previous frame. The tests
-  verify this bound.
+  compared to what the output actually shows, not to the previous frame.
+- `frames.Config.LossyColorTolerance`: also draws pixels in other palette colors, up to N
+  steps per channel away, where that makes them repeat and compress better. It includes the
+  previous setting at the same N. The error of each pixel is carried to the next one in
+  the row, so gradients keep their average color instead of turning into streaks.
+
+The tests check that no pixel is off by more than these two tolerances allow, and `gifopt
+-verify` checks it for your file.
 
 Speed and size
 --------------
@@ -134,7 +142,8 @@ as skipping `frames.Optimize`. The finer-grained settings:
 | `gifenc.Options.Concurrency` | How many LZW searches run in parallel. Frames are compressed in parallel, and when fewer frames are left than workers, as at the end of an animation or in one with few frames, a frame's search spreads over the idle ones. Defaults to `runtime.NumCPU()`. The output is identical whatever the value, and frames are still written in order. |
 | `frames.Config.Concurrency` | How many ways of drawing a frame are compared at once. Frames depend on each other, so they are still optimized one after another. On 10 cores this step takes less than half as long as on one, and four cores give most of that. Defaults to `runtime.NumCPU()`, and the output is identical whatever the value. `gifopt.Options.Concurrency` sets this and `gifenc.Options.Concurrency`. |
 | `gifenc.LZWOptions.NonGreedy`, `SmartGreedy` | One-step lookahead matching, and an extra greedy pass that keeps it in check. Both are on by default and should be set together. Together they save 0.3%, and at most about 1% on any file. Non-greedy matching on its own can compress *worse* than a plain greedy encoder; the greedy pass prevents that, and adds 0.3% of its own. To go faster, turn both off: it is three times faster than leaving them on. This is what `-O 1` does. |
-| `frames.Config.LossyTransparencyTolerance` | The only lossy setting worth using, and only on GIFs made from video. On flat, cartoon-like animations it has no effect, because their palettes are too coarse for a small tolerance to match anything. Over the corpus, a tolerance of 4 saves about 1% overall (up to 20% on one video-derived file, but one file comes out 3% larger) and 8 saves 16% overall (up to 48%). The change at 4 is invisible; at 8 it is hard to see but no longer negligible. |
+| `frames.Config.LossyTransparencyTolerance` | Worth using on GIFs made from video. On flat, cartoon-like animations it has no effect, because their palettes are too coarse for a small tolerance to match anything. Over the corpus, a tolerance of 4 saves about 1% overall (up to 20% on one video-derived file, but one file comes out 3% larger) and 8 saves 16% overall (up to 48%). The change at 4 is invisible; at 8 it is hard to see but no longer negligible. |
+| `frames.Config.LossyColorTolerance` | The setting for the smallest lossy output. Over the corpus, 4 saves 1.3%, 8 saves 18% and 16 saves 45% (up to 86%). Most of that comes from the transparency tolerance it includes: drawing in similar colors adds 1.5% at 8 and 3.8% at 16. It adds most where that tolerance finds little to do, 30% and 48% on one file with a new palette in every frame, and nothing where a palette has no two colors that close. A few files come out up to 3% larger than with the transparency tolerance alone. 8 is hard to notice; 16 loses fine texture in dark areas. Frame optimization takes about three times as long. |
 
 For reference, on a local corpus of 18 GIFs (29.4 MB in total, mostly files from the
 web that were already optimized), the full pipeline writes 28.6 MB. Writing the same
@@ -194,3 +203,5 @@ to earlier work:
 The frame optimizer in `frames` incorporates some techniques from
 [gifsicle](https://github.com/kohler/gifsicle) by Eddie Kohler, in particular the
 difference bounds and the two transparency heuristics in its `src/opttemplate.c`.
+Drawing in similar colors to lengthen LZW matches, and carrying the error along, follow its
+`--lossy` option, by Kornel Lesiński.

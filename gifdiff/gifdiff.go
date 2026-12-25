@@ -148,6 +148,29 @@ func (r Result) HasVisualDiff() bool {
 	return r.SizeA != r.SizeB || r.StatesA != r.StatesB || len(r.Diffs) > 0
 }
 
+// MaxDelta returns the largest per-channel difference in any state.
+func (r Result) MaxDelta() int {
+	worst := 0
+	for _, d := range r.Diffs {
+		worst = max(worst, d.MaxDelta)
+	}
+	return worst
+}
+
+// Beyond returns r without the states that are shown for the same time in both GIFs and
+// have no pixel off by more than tol per channel. The result has a visual difference if
+// the GIFs differ in more than that.
+func (r Result) Beyond(tol int) Result {
+	var diffs []StateDiff
+	for _, d := range r.Diffs {
+		if d.TimingDiffers() || d.MaxDelta > tol {
+			diffs = append(diffs, d)
+		}
+	}
+	r.Diffs = diffs
+	return r
+}
+
 // VisualMessages returns one human-readable line per visual difference.
 func (r Result) VisualMessages() []string {
 	var msgs []string

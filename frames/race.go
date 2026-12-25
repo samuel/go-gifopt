@@ -48,9 +48,8 @@ func (r *sizeRace) enter(index, size int, pix []byte) []byte {
 }
 
 // winner returns the best candidate. There must have been one.
-func (r *sizeRace) winner() (index, size int, pix []byte) {
-	v := r.best.Load()
-	return int(v % maxEntrants), int(v / maxEntrants), r.pix
+func (r *sizeRace) winner() (index int, pix []byte) {
+	return int(r.best.Load() % maxEntrants), r.pix
 }
 
 // parallel calls fn for every i in [0,n), on up to workers goroutines, and returns when

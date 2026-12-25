@@ -24,10 +24,10 @@ func TestSizeRace(t *testing.T) {
 				t.Fatalf("candidate %d won: %t, but limit said %t", i, kept, wins)
 			}
 		}
-		index, size, pix := r.winner()
-		if index != wantIndex || size != wantSize || pix[0] != wantIndex {
-			t.Fatalf("got candidate %d of size %d with pixels %v, want candidate %d of size %d",
-				index, size, pix, wantIndex, wantSize)
+		index, pix := r.winner()
+		if index != wantIndex || pix[0] != wantIndex || r.limit(wantIndex) != wantSize {
+			t.Fatalf("got candidate %d with pixels %v and a limit of %d, want candidate %d of size %d",
+				index, pix, r.limit(wantIndex), wantIndex, wantSize)
 		}
 	}
 }
@@ -58,7 +58,7 @@ func TestOptimizeConcurrency(t *testing.T) {
 	if testing.Short() {
 		seeds = 40
 	}
-	for _, cfg := range []Config{{}, {LossyTransparencyTolerance: 8}, {DisableFrameCompressibilityCheck: true}} {
+	for _, cfg := range []Config{{}, {LossyTransparencyTolerance: 8}, {LossyColorTolerance: 40}, {DisableFrameCompressibilityCheck: true}} {
 		t.Run(fmt.Sprintf("%+v", cfg), func(t *testing.T) {
 			t.Parallel()
 			for seed := range seeds {

@@ -8,6 +8,7 @@ import (
 	"image/gif"
 	"io"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -63,49 +64,6 @@ func TestSmallestIntValueIndex(t *testing.T) {
 	if got := smallestIntValueIndex([]int{3, 1, 1}); got != 1 {
 		t.Errorf("tie: got %d, want 1 (lowest index)", got)
 	}
-}
-
-func TestMinOpaqueRect(t *testing.T) {
-	pal := testPalette()
-
-	t.Run("all transparent", func(t *testing.T) {
-		im := paletted(image.Rect(0, 0, 2, 2), pal, 3, 3, 3, 3)
-		if got := minOpaqueRect(im); !got.Empty() {
-			t.Errorf("got %v, want an empty rect", got)
-		}
-	})
-
-	t.Run("tight bounds", func(t *testing.T) {
-		// A single opaque pixel at (1,2) in a 4x4 image.
-		im := image.NewPaletted(image.Rect(0, 0, 4, 4), pal)
-		for i := range im.Pix {
-			im.Pix[i] = 3
-		}
-		im.Pix[im.PixOffset(1, 2)] = 0
-		if got, want := minOpaqueRect(im), image.Rect(1, 2, 2, 3); got != want {
-			t.Errorf("got %v, want %v", got, want)
-		}
-	})
-
-	t.Run("fully opaque", func(t *testing.T) {
-		im := paletted(image.Rect(0, 0, 2, 2), pal, 0, 1, 2, 0)
-		if got, want := minOpaqueRect(im), image.Rect(0, 0, 2, 2); got != want {
-			t.Errorf("got %v, want %v", got, want)
-		}
-	})
-
-	t.Run("offset bounds are absolute", func(t *testing.T) {
-		// minOpaqueRect must return coordinates in the image's own space, not
-		// relative to its origin.
-		im := image.NewPaletted(image.Rect(5, 7, 9, 11), pal)
-		for i := range im.Pix {
-			im.Pix[i] = 3
-		}
-		im.Pix[im.PixOffset(6, 8)] = 1
-		if got, want := minOpaqueRect(im), image.Rect(6, 8, 7, 9); got != want {
-			t.Errorf("got %v, want %v", got, want)
-		}
-	})
 }
 
 func TestDedupeImagePalette(t *testing.T) {
@@ -244,7 +202,7 @@ func TestDiffCanvas(t *testing.T) {
 	t.Run("identical", func(t *testing.T) {
 		a := canvasOf(4, 4, paletted(image.Rect(0, 0, 2, 1), pal, 0, 1))
 		b := canvasOf(4, 4, paletted(image.Rect(0, 0, 2, 1), pal, 0, 1))
-		d := diffCanvas(a, b)
+		d := diffCanvas(a, b, 0)
 		if !d.diff.Empty() || !d.erase.Empty() {
 			t.Errorf("got diff %v erase %v, want both empty", d.diff, d.erase)
 		}
@@ -255,7 +213,7 @@ func TestDiffCanvas(t *testing.T) {
 		next := clonePalettedImage(base)
 		next.Pix[next.PixOffset(2, 1)] = 1
 
-		d := diffCanvas(canvasOf(4, 4, next), canvasOf(4, 4, base))
+		d := diffCanvas(canvasOf(4, 4, next), canvasOf(4, 4, base), 0)
 		if want := image.Rect(2, 1, 3, 2); d.diff != want {
 			t.Errorf("diff: got %v, want %v", d.diff, want)
 		}
@@ -270,7 +228,7 @@ func TestDiffCanvas(t *testing.T) {
 		next.Pix[next.PixOffset(1, 6)] = 1
 		next.Pix[next.PixOffset(5, 2)] = 2
 
-		d := diffCanvas(canvasOf(8, 8, next), canvasOf(8, 8, base))
+		d := diffCanvas(canvasOf(8, 8, next), canvasOf(8, 8, base), 0)
 		if want := image.Rect(1, 2, 6, 7); d.diff != want {
 			t.Errorf("diff: got %v, want %v", d.diff, want)
 		}
@@ -282,7 +240,7 @@ func TestDiffCanvas(t *testing.T) {
 		canvas := canvasOf(4, 1, paletted(image.Rect(0, 0, 4, 1), pal, 0, 0, 0, 0))
 		target := canvasOf(4, 1, paletted(image.Rect(0, 0, 2, 1), pal, 0, 0))
 
-		d := diffCanvas(target, canvas)
+		d := diffCanvas(target, canvas, 0)
 		if want := image.Rect(2, 0, 4, 1); d.diff != want {
 			t.Errorf("diff: got %v, want %v", d.diff, want)
 		}
@@ -326,7 +284,7 @@ func TestDeltaBuilder(t *testing.T) {
 		t.Helper()
 		pi := newPaletteIndex(pal, 3)
 		b := newDeltaBuilder(cfg, canvas.Rect)
-		frame, _, ok := b.build(diffCanvas(target, canvas), target, canvas, image.Rectangle{}, nil, pi)
+		frame, _, ok := b.build(diffCanvas(target, canvas, 0), target, canvas, image.Rectangle{}, nil, pi)
 		return frame, ok
 	}
 
@@ -468,6 +426,21 @@ func TestFillerFrame(t *testing.T) {
 	t.Run("fails when nothing neutral can be emitted", func(t *testing.T) {
 		if _, ok := fillerFrame(gifcanvas.New(2, 2), gifcanvas.New(2, 2), newPaletteIndex(pal, -1)); ok {
 			t.Error("ok = true with a blank canvas and no transparent slot")
+		}
+	})
+
+	t.Run("a difference in a color the palette lacks", func(t *testing.T) {
+		wide := testPalette()
+		wide[3] = color.RGBA{R: 1, G: 2, B: 3, A: 0xFF}
+		r := image.Rect(0, 0, 2, 2)
+		canvas := canvasOf(2, 2, paletted(r, wide, 0, 0, 0, 0))
+		index := newPaletteIndex(testPalette(), 3)
+		if _, ok := fillerFrame(canvasOf(2, 2, paletted(r, wide, 3, 0, 0, 0)), canvas, index); ok {
+			t.Error("ok = true for a frame that shows nothing new")
+		}
+		frame, ok := fillerFrame(canvasOf(2, 2, paletted(r, wide, 3, 0, 0, 1)), canvas, index)
+		if want := image.Rect(1, 1, 2, 2); !ok || frame.Rect != want || frame.Pix[0] != 1 {
+			t.Errorf("got %v, %t, want the pixel at %v", frame, ok, want)
 		}
 	})
 }
@@ -1266,7 +1239,7 @@ func TestOptimizeToleranceKeepsStateAlreadyOnCanvas(t *testing.T) {
 			im := image.NewPaletted(image.Rect(0, 0, size, size), pal)
 			for i := range im.Pix {
 				im.Pix[i] = byte(i * i / 7 % 2 * 3)
-				if f == 1 {
+				if f == 1 && i >= 4*size { // the first rows never change
 					im.Pix[i]++
 				}
 			}
@@ -1290,6 +1263,15 @@ func TestOptimizeToleranceKeepsStateAlreadyOnCanvas(t *testing.T) {
 		if d.TimingDiffers() || d.MaxDelta > 4 {
 			t.Errorf("state %d: off by %d, shown for %dcs vs %dcs", d.Index, d.MaxDelta, d.DelayA, d.DelayB)
 		}
+	}
+
+	// The tolerance is given up for the whole animation, not the optimization.
+	exact := build()
+	if err := Optimize(t.Context(), exact, Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(subject, exact) {
+		t.Error("the result is not what Optimize gives without a tolerance")
 	}
 }
 

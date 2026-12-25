@@ -96,7 +96,7 @@ func (p *paletteIndex) index(c color.RGBA) (byte, bool) {
 // currently looking at.
 type canvasDiff struct {
 	// diff is the smallest rectangle containing every differing pixel. An empty
-	// rectangle means the canvas already shows the target.
+	// rectangle means there is nothing to paint.
 	diff image.Rectangle
 	// erase is the smallest rectangle containing the differing pixels the target
 	// needs transparent. Only a DisposalBackground on the previous frame can clear
@@ -104,8 +104,8 @@ type canvasDiff struct {
 	erase image.Rectangle
 }
 
-// diffCanvas compares target against canvas.
-func diffCanvas(target, canvas *gifcanvas.Canvas) canvasDiff {
+// diffCanvas compares target against canvas. Pixels within tol of each other don't differ.
+func diffCanvas(target, canvas *gifcanvas.Canvas, tol int) canvasDiff {
 	b := target.Rect.Intersect(canvas.Rect)
 	if b.Empty() {
 		return canvasDiff{}
@@ -120,12 +120,14 @@ func diffCanvas(target, canvas *gifcanvas.Canvas) canvasDiff {
 			continue
 		}
 		for x := range b.Dx() {
-			o := x * 4
-			if trow[o] == crow[o] && trow[o+1] == crow[o+1] && trow[o+2] == crow[o+2] && trow[o+3] == crow[o+3] {
+			t, c := trow[x*4:][:4], crow[x*4:][:4]
+			want := color.RGBA{R: t[0], G: t[1], B: t[2], A: t[3]}
+			have := color.RGBA{R: c[0], G: c[1], B: c[2], A: c[3]}
+			if want == have || gifcanvas.ColorsWithin(want, have, tol) {
 				continue
 			}
 			diff.add(b.Min.X+x, y)
-			if trow[o+3] == 0 {
+			if want.A == 0 {
 				erase.add(b.Min.X+x, y)
 			}
 		}
@@ -187,12 +189,13 @@ type deltaBuilder struct {
 	// cleared holds the canvas with the previous frame cleared.
 	cleared *gifcanvas.Canvas
 
-	// plain is the delta from the canvas as it is, and afterClear from cleared. races has
-	// one race for each, though they share the first one when they can.
+	// plain is the delta from the canvas as it is, and afterClear from cleared.
 	plain, afterClear delta
-	races             [2]sizeRace
-	// sizers has one entry per worker.
-	sizers []lzwSizer
+	best              sizeRace
+	// sizers and matchers have one entry per worker. There are matchers only if there is a
+	// Config.LossyColorTolerance.
+	sizers   []lzwSizer
+	matchers []lossyMatcher
 
 	mu   sync.Mutex
 	free [][]byte // buffers for candidates
@@ -203,28 +206,33 @@ func newDeltaBuilder(cfg Config, bounds image.Rectangle) *deltaBuilder {
 	if workers <= 0 {
 		workers = runtime.NumCPU()
 	}
-	return &deltaBuilder{
+	workers = min(workers, 2*len(candidates))
+	b := &deltaBuilder{
 		cfg:     cfg,
 		scratch: gifcanvas.NewRect(bounds),
 		cleared: gifcanvas.NewRect(bounds),
-		sizers:  make([]lzwSizer, min(workers, 2*len(candidates))),
+		sizers:  make([]lzwSizer, workers),
 	}
+	if cfg.LossyColorTolerance > 0 {
+		b.matchers = make([]lossyMatcher, workers)
+	}
+	return b
 }
 
-// candidate is one way of choosing which matching pixels of a frame to leave
-// transparent.
+// candidate is one way of drawing a frame.
 type candidate struct {
-	method transparencyMethod
+	method drawMethod
 	match  matchFlags
 }
 
-type transparencyMethod int
+type drawMethod int
 
 const (
-	paintAll     transparencyMethod = iota // leave no pixel transparent
-	keepInput                              // keepFrameTransparency
-	allMatching                            // applyTransparencyMaximal
-	matchingRuns                           // applyTransparencyRunBased
+	paintAll      drawMethod = iota // leave no pixel transparent
+	keepInput                       // keepFrameTransparency
+	allMatching                     // applyTransparencyMaximal
+	matchingRuns                    // applyTransparencyRunBased
+	similarColors                   // lossyMatcher
 )
 
 // A tie between candidates goes to the first one here. The exact ones come first, which
@@ -237,6 +245,7 @@ var candidates = []candidate{
 	{keepInput, matchTolerant},
 	{allMatching, matchTolerant},
 	{matchingRuns, matchTolerant},
+	{similarColors, matchTolerant},
 }
 
 // minParallelPixels is the smallest frame worth starting goroutines for.
@@ -280,9 +289,9 @@ func (b *deltaBuilder) build(d canvasDiff, target, canvas *gifcanvas.Canvas, pre
 		} else {
 			b.cleared.CopyFrom(canvas)
 			b.cleared.ClearRect(prev)
-			dl.canvas, dl.canvasDiff = b.cleared, diffCanvas(target, b.cleared)
+			dl.canvas, dl.canvasDiff = b.cleared, diffCanvas(target, b.cleared, b.cfg.tolerance())
 		}
-		painted[i] = dl.erase.Empty() && !dl.diff.Empty() && dl.paint(target, pal, b.cfg.LossyTransparencyTolerance)
+		painted[i] = dl.erase.Empty() && !dl.diff.Empty() && dl.paint(target, pal, b.cfg.tolerance())
 	})
 	if !painted[0] {
 		return nil, false, false
@@ -291,77 +300,28 @@ func (b *deltaBuilder) build(d canvasDiff, target, canvas *gifcanvas.Canvas, pre
 		deltas = deltas[:1]
 	}
 
-	if b.cfg.LossyTransparencyTolerance > 0 {
-		return b.buildTolerant(workers, deltas, target, orig, pal)
-	}
-	b.race(workers, deltas, true, orig, pal)
-	index, size, pix := b.races[0].winner()
+	b.race(workers, deltas, orig, pal)
+	index, pix := b.best.winner()
 	if index >= len(candidates) {
-		if out, _, ok := b.finish(deltas[1], pix, size, target, pal); ok {
+		if out, ok := b.finish(deltas[1], pix, target, pal); ok {
 			return out, true, true
 		}
-		// Unreachable, because an exact delta always reproduces the target.
-		b.race(workers, deltas[:1], true, orig, pal)
-		_, size, pix = b.races[0].winner()
+		// Unreachable, because a delta always reproduces the target.
+		b.race(workers, deltas[:1], orig, pal)
+		_, pix = b.best.winner()
 	}
-	out, _, ok = b.finish(deltas[0], pix, size, target, pal)
+	out, ok = b.finish(deltas[0], pix, target, pal)
 	return out, false, ok
 }
 
-// buildTolerant is the rest of build for when there is a tolerance. The best frame of each
-// delta can still shrink when it is trimmed, so they are only compared after that.
-func (b *deltaBuilder) buildTolerant(workers int, deltas []*delta, target *gifcanvas.Canvas, orig *image.Paletted, pal *paletteIndex) (out *image.Paletted, clearPrev, ok bool) {
-	b.race(workers, deltas, false, orig, pal)
-	canvas := deltas[0].canvas
-	_, size, pix := b.races[0].winner()
-	out, size, ok = b.finish(deltas[0], pix, size, target, pal)
-	if !ok || out == nil {
-		return nil, false, ok
-	}
-	// A tolerant frame can paint only pixels that already matched, but it has to show
-	// something new.
-	if b.scratch.Equal(canvas) {
-		return nil, false, true
-	}
-	if len(deltas) > 1 {
-		_, altSize, pix := b.races[1].winner()
-		alt, altSize, altOK := b.finish(deltas[1], pix, altSize, target, pal)
-		if altOK && alt != nil && altSize < size && !b.scratch.Equal(canvas) {
-			return alt, true, true
-		}
-	}
-	return out, false, true
-}
-
-// finish turns the winning candidate for d into a frame and verifies it. The result is as
-// for build, with the frame's estimated compressed size, given that of pix.
-func (b *deltaBuilder) finish(d *delta, pix []byte, size int, target *gifcanvas.Canvas, pal *paletteIndex) (_ *image.Paletted, _ int, ok bool) {
+// finish turns the winning candidate for d into a frame, or returns false if the frame does
+// not reproduce the target within the tolerance.
+func (b *deltaBuilder) finish(d *delta, pix []byte, target *gifcanvas.Canvas, pal *paletteIndex) (*image.Paletted, bool) {
 	result := image.NewPaletted(d.diff, pal.palette)
 	copy(result.Pix, pix)
-
-	// Without a tolerance no trim is needed: every edge of d.diff holds a differing
-	// pixel, and those are always painted. A tolerance can leave an edge pixel
-	// transparent, so the rectangle has to be re-tightened.
-	tol := b.cfg.LossyTransparencyTolerance
-	if tol > 0 {
-		r := minOpaqueRect(result)
-		if r.Empty() {
-			// Every pixel was within tolerance. The caller emits a filler frame.
-			return nil, 0, true
-		}
-		if r != result.Rect {
-			result = result.SubImage(r).(*image.Paletted) //nolint:forcetypeassert // SubImage of a *image.Paletted is always one
-			size, _ = b.sizers[0].imageSize(result, func() int { return math.MaxInt })
-		}
-	}
-
-	// Verify the frame reproduces the target, within the tolerance if there is one.
 	b.scratch.CopyFrom(d.canvas)
 	b.scratch.Composite(result)
-	if !b.scratch.EqualWithin(target, tol) {
-		return nil, 0, false
-	}
-	return result, size, true
+	return result, b.scratch.EqualWithin(target, b.cfg.tolerance())
 }
 
 // paint fills in d.painted with the target's colors, and d.matches to go with it. It
@@ -401,7 +361,7 @@ func (d *delta) paint(target *gifcanvas.Canvas, pal *paletteIndex, tol int) bool
 				if !ok {
 					// The frame's palette may lack a color an earlier frame drew. If the
 					// canvas already shows it, the pixel can be left alone.
-					if pal.transparent >= 0 && want == have {
+					if pal.transparent >= 0 && match != 0 {
 						row[x], matches[x] = byte(pal.transparent), 0
 						continue
 					}
@@ -415,50 +375,56 @@ func (d *delta) paint(target *gifcanvas.Canvas, pal *paletteIndex, tol int) bool
 	return true
 }
 
-// race measures every candidate for each delta and leaves the smallest in b.races: in the
-// first one if shared, where the candidates for a second delta are numbered from
-// len(candidates), or else in one for each delta.
-func (b *deltaBuilder) race(workers int, deltas []*delta, shared bool, orig *image.Paletted, pal *paletteIndex) {
-	available := candidates
-	switch {
-	case b.cfg.DisableTransparencyBetweenFrames || pal.transparent < 0:
-		available = candidates[:1]
-	case b.cfg.LossyTransparencyTolerance <= 0:
-		available = candidates[:4]
-	}
-	first := 0
-	if b.cfg.DisableFrameCompressibilityCheck {
-		first = len(available) - 1
-	}
-
-	for i := range b.races {
-		b.recycle(b.races[i].pix)
-		b.races[i].reset()
-	}
-	perDelta := len(available) - first
-	parallel(workers, len(deltas)*perDelta, func(worker, i int) {
+// race measures every candidate for each delta and leaves the smallest in b.best, where the
+// candidates for a second delta are numbered from len(candidates).
+func (b *deltaBuilder) race(workers int, deltas []*delta, orig *image.Paletted, pal *paletteIndex) {
+	available := b.available(pal)
+	b.recycle(b.best.pix)
+	b.best.reset()
+	parallel(workers, len(deltas)*len(available), func(worker, i int) {
 		// From last to first, because the last are the most likely to win, and a large
 		// candidate is abandoned sooner when there is a small one to compare it to.
-		c := len(available) - 1 - i%perDelta
-		d, race, index := deltas[i/perDelta], &b.races[0], c
-		if i >= perDelta {
-			if shared {
-				index += len(candidates)
-			} else {
-				race = &b.races[1]
-			}
+		c := available[len(available)-1-i%len(available)]
+		d, index := deltas[i/len(available)], i/len(available)*len(candidates)+c
+		if index >= len(candidates) && candidates[c].method == similarColors {
+			return // slow, and it almost never wins after a clear, which leaves more to paint
 		}
 		pix := b.buffer(len(d.painted))
-		if !d.draw(pix, available[c], orig, pal) {
+		if !b.draw(worker, d, pix, candidates[c], orig, pal) {
 			b.recycle(pix)
 			return
 		}
 		im := &image.Paletted{Pix: pix, Stride: d.diff.Dx(), Rect: d.diff, Palette: pal.palette}
-		if size, ok := b.sizers[worker].imageSize(im, func() int { return race.limit(index) }); ok {
-			pix = race.enter(index, size, pix)
+		if size, ok := b.sizers[worker].imageSize(im, func() int { return b.best.limit(index) }); ok {
+			pix = b.best.enter(index, size, pix)
 		}
 		b.recycle(pix)
 	})
+}
+
+// available returns the indices of the candidates to try, in order.
+func (b *deltaBuilder) available(pal *paletteIndex) []int {
+	var available []int
+	for i, c := range candidates {
+		switch {
+		case c.method == similarColors:
+			if b.cfg.LossyColorTolerance <= 0 {
+				continue
+			}
+		case c.method != paintAll && !b.canSkip(pal), c.match == matchTolerant && b.cfg.tolerance() <= 0:
+			continue
+		}
+		available = append(available, i)
+	}
+	if b.cfg.DisableFrameCompressibilityCheck {
+		available = available[len(available)-1:]
+	}
+	return available
+}
+
+// canSkip reports whether pixels that match the canvas may be left transparent.
+func (b *deltaBuilder) canSkip(pal *paletteIndex) bool {
+	return pal.transparent >= 0 && !b.cfg.DisableTransparencyBetweenFrames
 }
 
 // buffer returns n bytes with any contents.
@@ -484,7 +450,7 @@ func (b *deltaBuilder) recycle(buf []byte) {
 
 // draw sets out to the pixels of candidate c, or returns false if it would be the same as
 // painting everything.
-func (d *delta) draw(out []byte, c candidate, orig *image.Paletted, pal *paletteIndex) bool {
+func (b *deltaBuilder) draw(worker int, d *delta, out []byte, c candidate, orig *image.Paletted, pal *paletteIndex) bool {
 	switch c.method {
 	case paintAll:
 		copy(out, d.painted)
@@ -494,6 +460,8 @@ func (d *delta) draw(out []byte, c candidate, orig *image.Paletted, pal *palette
 		applyTransparencyMaximal(out, d.painted, d.matches, byte(pal.transparent), c.match)
 	case matchingRuns:
 		applyTransparencyRunBased(out, d.painted, d.matches, d.diff.Dx(), byte(pal.transparent), c.match)
+	case similarColors:
+		b.matchers[worker].draw(out, d, pal, b.cfg.LossyColorTolerance, b.canSkip(pal))
 	}
 	return true
 }
@@ -575,23 +543,25 @@ func expandFrame(frame *image.Paletted, need image.Rectangle, canvas *gifcanvas.
 //
 // canvas is what the frame is drawn over. If it differs from target, which happens when
 // every difference is within the tolerance, the frame paints one differing pixel, so
-// that it still shows something new.
+// that it still shows something new. ok is false if the palette has no color for that.
 func fillerFrame(target, canvas *gifcanvas.Canvas, pal *paletteIndex) (*image.Paletted, bool) {
 	b := target.Rect
 	if b.Empty() {
 		return nil, false
 	}
-	if d := diffCanvas(target, canvas).diff; !d.Empty() {
-		// The top row of the rectangle always holds a differing pixel.
-		for x := d.Min.X; x < d.Max.X; x++ {
-			c := target.RGBAAt(x, d.Min.Y)
-			if c == canvas.RGBAAt(x, d.Min.Y) {
-				continue
-			}
-			if idx, ok := pal.index(c); ok {
-				return onePixelFrame(x, d.Min.Y, pal.palette, idx), true
+	if d := diffCanvas(target, canvas, 0).diff; !d.Empty() {
+		for y := d.Min.Y; y < d.Max.Y; y++ {
+			for x := d.Min.X; x < d.Max.X; x++ {
+				c := target.RGBAAt(x, y)
+				if c.A == 0 || c == canvas.RGBAAt(x, y) {
+					continue
+				}
+				if idx, ok := pal.index(c); ok {
+					return onePixelFrame(x, y, pal.palette, idx), true
+				}
 			}
 		}
+		return nil, false
 	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
@@ -653,6 +623,17 @@ type chain struct {
 //
 // It allocates at most five canvases regardless of frame count, or six with a tolerance.
 func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
+	images, delays, disposal, err = buildChain(ctx, c)
+	if images == nil && err == nil && c.cfg.tolerance() > 0 {
+		// A wrong color can need repainting in a frame whose palette lacks the right one.
+		c.cfg.LossyTransparencyTolerance, c.cfg.LossyColorTolerance = 0, 0
+		return buildChain(ctx, c)
+	}
+	return images, delays, disposal, err
+}
+
+// buildChain is deltaChain without the second attempt.
+func buildChain(ctx context.Context, c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
 	// target is what a viewer must see while the current input frame is displayed,
 	// following the input's disposal methods.
 	target := gifcanvas.NewRect(c.bounds)
@@ -665,7 +646,8 @@ func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 	// shown is the target of the previous input frame. With a tolerance, canvas can
 	// differ from it, so an unchanged frame has to be recognized by comparing targets.
 	var shown *gifcanvas.Canvas
-	if c.cfg.LossyTransparencyTolerance > 0 {
+	tol := c.cfg.tolerance()
+	if tol > 0 {
 		shown = gifcanvas.NewRect(c.bounds)
 	}
 	// pals[i] is the palette lookup for images[i], needed to expand that frame.
@@ -683,17 +665,14 @@ func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 		}
 		target.Composite(frame)
 
-		d := diffCanvas(target, canvas)
-
-		unchanged := d.diff.Empty()
+		unchanged := canvas.Equal(target)
 		if shown != nil {
 			repeated := shown.Equal(target)
 			if unchanged && !repeated && len(images) > 0 {
 				// The tolerance left the canvas showing exactly this frame while the
 				// previous one was displayed, so the change between them would be lost.
 				// This is rare enough to do without the tolerance.
-				c.cfg.LossyTransparencyTolerance = 0
-				return deltaChain(ctx, c)
+				return nil, nil, nil, nil
 			}
 			unchanged = repeated
 			shown.CopyFrom(target)
@@ -723,6 +702,7 @@ func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 		}
 
 		pal := newPaletteIndex(frame.Palette, c.transparent[i])
+		d := diffCanvas(target, canvas, tol)
 
 		// Pixels the target needs transparent can only be cleared by the previous
 		// frame's disposal. Grow that frame to cover them and set it to
@@ -743,7 +723,7 @@ func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays 
 			disposal[last] = gif.DisposalBackground
 			canvas.ClearRect(grown.Rect)
 			forcedClear = true
-			d = diffCanvas(target, canvas)
+			d = diffCanvas(target, canvas, tol)
 		}
 
 		// Also try clearing the previous frame, and keep whichever compresses smaller.
