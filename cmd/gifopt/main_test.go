@@ -101,7 +101,7 @@ var allFlags = []struct {
 	{"lzw-split-runs", []string{"-lzw-split-runs"}, func(o *options) { o.lzw.SplitRuns = true }},
 	{"lzw-smart-greedy", []string{"-lzw-smart-greedy"}, func(o *options) { o.lzw.SmartGreedy = true }},
 	{"lzw-no-clear-code", []string{"-lzw-no-clear-code"}, func(o *options) { o.lzw.StartWithClearCode = false }},
-	{"concurrency", []string{"-concurrency", "3"}, func(o *options) { o.concurrency = 3 }},
+	{"concurrency", []string{"-concurrency", "3"}, func(o *options) { o.concurrency, o.frames.Concurrency = 3, 3 }},
 	{"verify", []string{"-verify"}, func(o *options) { o.verify = true }},
 	{"o", []string{"-o", "out.gif"}, func(o *options) { o.output = "out.gif" }},
 }

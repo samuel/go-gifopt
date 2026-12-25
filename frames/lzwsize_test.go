@@ -32,7 +32,7 @@ func checkSizer(tb testing.TB, s *lzwSizer, pix []byte, litWidth int) {
 		limit int
 		ok    bool
 	}{{math.MaxInt, true}, {want + 1, true}, {want, false}, {1, false}} {
-		got, ok := s.size(pix, litWidth, tc.limit)
+		got, ok := s.size(pix, litWidth, func() int { return tc.limit })
 		if ok != tc.ok || (ok && got != want) {
 			tb.Fatalf("%d pixels, width %d, limit %d: got %d, %t, want %d, %t",
 				len(pix), litWidth, tc.limit, got, ok, want, tc.ok)
@@ -86,7 +86,7 @@ func TestLZWSizerImageSize(t *testing.T) {
 	}
 	sub := full.SubImage(image.Rect(2, 1, 6, 3)).(*image.Paletted)
 	want := compressedSize(t, []byte{1, 2, 0, 1, 0, 1, 2, 0}, gifpix.LitWidth(sub))
-	if got, ok := new(lzwSizer).imageSize(sub, math.MaxInt); !ok || got != want {
+	if got, ok := new(lzwSizer).imageSize(sub, func() int { return math.MaxInt }); !ok || got != want {
 		t.Errorf("got %d, %t, want %d", got, ok, want)
 	}
 }

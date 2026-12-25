@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/gif"
 	"io"
-	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -326,8 +325,8 @@ func TestDeltaBuilder(t *testing.T) {
 	build := func(t *testing.T, target, canvas *gifcanvas.Canvas, cfg Config) (*image.Paletted, bool) {
 		t.Helper()
 		pi := newPaletteIndex(pal, 3)
-		b := &deltaBuilder{cfg: cfg, scratch: gifcanvas.New(w, h)}
-		frame, _, ok := b.build(diffCanvas(target, canvas), target, canvas, nil, pi, math.MaxInt)
+		b := newDeltaBuilder(cfg, canvas.Rect)
+		frame, _, ok := b.build(diffCanvas(target, canvas), target, canvas, image.Rectangle{}, nil, pi)
 		return frame, ok
 	}
 
@@ -1020,17 +1019,17 @@ func TestPaintMatches(t *testing.T) {
 		tol  int
 		want matchFlags // of the pixel four steps off
 	}{{0, 0}, {3, 0}, {4, matchTolerant}, {255, matchTolerant}} {
-		b := &deltaBuilder{cfg: Config{LossyTransparencyTolerance: tc.tol}}
-		if !b.paint(r, target, canvas, newPaletteIndex(pal, 2)) {
+		d := &delta{canvas: canvas, canvasDiff: canvasDiff{diff: r}}
+		if !d.paint(target, newPaletteIndex(pal, 2), tc.tol) {
 			t.Fatal("cannot be painted")
 		}
 		// An opaque pixel over a transparent canvas is not a match at any tolerance:
 		// leaving it alone would show nothing where something belongs.
-		if want := []matchFlags{matchExact | matchTolerant, tc.want, 0, 0}; !slices.Equal(b.matches, want) {
-			t.Errorf("tolerance %d: got %v, want %v", tc.tol, b.matches, want)
+		if want := []matchFlags{matchExact | matchTolerant, tc.want, 0, 0}; !slices.Equal(d.matches, want) {
+			t.Errorf("tolerance %d: got %v, want %v", tc.tol, d.matches, want)
 		}
-		if want := []byte{1, 1, 1, 2}; !bytes.Equal(b.painted, want) {
-			t.Errorf("tolerance %d: painted %v, want %v", tc.tol, b.painted, want)
+		if want := []byte{1, 1, 1, 2}; !bytes.Equal(d.painted, want) {
+			t.Errorf("tolerance %d: painted %v, want %v", tc.tol, d.painted, want)
 		}
 	}
 }

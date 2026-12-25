@@ -50,7 +50,7 @@ func settingsForLevel(level int) (optimizeFrames bool, lzwOpts gifenc.LZWOptions
 	return true, *encOpts.LZW, nil
 }
 
-// resolvedConcurrency mirrors how gifenc.EncodeAll reads the option.
+// resolvedConcurrency mirrors how frames.Optimize and gifenc.EncodeAll read the option.
 func resolvedConcurrency(c int) int {
 	if c <= 0 {
 		return runtime.NumCPU()
@@ -112,7 +112,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	level := flags.Int("O", levelDefault,
 		"optimization level: 0=re-encode only, 1=fast, 2=balanced, 3=thorough. "+
 			"Compared to level 3, output is typically about 0.8% larger at level 2 (5x faster), "+
-			"13% larger at level 1 (27x faster) and 52% larger at level 0. "+
+			"13% larger at level 1 (50x faster) and 52% larger at level 0. "+
 			"Flags set explicitly override the level")
 
 	// Frame optimization flags
@@ -157,7 +157,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"omit the initial LZW clear code (not recommended; most decoders require it)")
 
 	concurrency := flags.Int("concurrency", 0,
-		"number of parallel LZW workers (0 = runtime.NumCPU(), 1 = sequential)")
+		"number of parallel workers (0 = runtime.NumCPU(), 1 = sequential)")
 
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
@@ -191,7 +191,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		return nil, 1
 	}
 
-	var animCfg frames.Config
+	animCfg := frames.Config{Concurrency: *concurrency}
 	optimizeFrames, lzwOpts, err := settingsForLevel(*level)
 	if err != nil {
 		printf("error: %v\n", err)

@@ -111,8 +111,8 @@ level changes what the animation looks like:
 
 | Level | Use | Size compared to `-O 3` | Time |
 | --- | --- | --- | --- |
-| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +52% | 850x faster |
-| `-O 1` | Fast. | +12.7% | 27x faster |
+| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +52% | 800x faster |
+| `-O 1` | Fast. | +12.7% | 50x faster |
 | `-O 2` | **Balanced, the default.** | +0.8% | 5x faster |
 | `-O 3` | Thorough: the smallest output this encoder produces. | — | — |
 
@@ -130,8 +130,9 @@ as skipping `frames.Optimize`. The finer-grained settings:
 | --- | --- |
 | `gifenc.LZWOptions.AlignmentPositions` | How many candidate dictionary restart points the encoder searches per frame. This is the main trade-off between time and size, and it is what `-O` sets. Encoding time is roughly proportional to it. The default of 256 is where returns start to fall off: raising it to 2048 makes the output 0.77% smaller but takes 7.7x as long, and the size saved per extra second of encoding drops more than tenfold across that range. |
 | `gifenc.LZWOptions.Alignment` | The same setting, expressed as a fixed number of bytes. Prefer `AlignmentPositions`: 512 bytes gives 139 candidates in a 71 kB video frame but only one in a 4 kB cartoon frame, so a byte count can't set a consistent search effort across an animation. |
-| `frames.Config.DisableFrameCompressibilityCheck` | The optimizer builds several transparency candidates per frame and compresses each one to find the smallest. Disabling this check saves about a third of the frame optimization time, which matters mainly at `-O 1`, but makes output 1.8% larger overall and up to 18% larger on some files, so it is rarely worth it. |
+| `frames.Config.DisableFrameCompressibilityCheck` | The optimizer builds several transparency candidates per frame and compresses each one to find the smallest. Disabling this check saves about a third of the frame optimization time on one core, and almost nothing on ten, but makes output 1.8% larger overall and up to 18% larger on some files, so it is rarely worth it. |
 | `gifenc.Options.Concurrency` | How many LZW searches run in parallel. Frames are compressed in parallel, and when fewer frames are left than workers, as at the end of an animation or in one with few frames, a frame's search spreads over the idle ones. Defaults to `runtime.NumCPU()`. The output is identical whatever the value, and frames are still written in order. |
+| `frames.Config.Concurrency` | How many ways of drawing a frame are compared at once. Frames depend on each other, so they are still optimized one after another. On 10 cores this step takes less than half as long as on one, and four cores give most of that. Defaults to `runtime.NumCPU()`, and the output is identical whatever the value. `gifopt.Options.Concurrency` sets this and `gifenc.Options.Concurrency`. |
 | `gifenc.LZWOptions.NonGreedy`, `SmartGreedy` | One-step lookahead matching, and an extra greedy pass that keeps it in check. Both are on by default and should be set together. Together they save 0.7%: under 0.8% on most files, but about 7% on some. Non-greedy matching on its own can compress *worse* than a plain greedy encoder; the greedy pass prevents that, and adds 0.2% of its own. To go faster, turn both off: it is three times faster than leaving them on. This is what `-O 1` does. |
 | `frames.Config.LossyTransparencyTolerance` | The only lossy setting worth using, and only on GIFs made from video. On flat, cartoon-like animations it has no effect, because their palettes are too coarse for a small tolerance to match anything. Over the corpus, a tolerance of 4 saves about 1% overall (up to 20% on one video-derived file) and 8 saves 16% overall (up to 48%). The change at 4 is invisible; at 8 it is hard to see but no longer negligible. |
 

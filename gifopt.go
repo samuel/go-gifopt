@@ -24,7 +24,7 @@ import (
 // What varies is how many candidate block starts the LZW search sweeps per frame, and
 // whether it uses non-greedy matching. Measured over the corpus against
 // LevelThorough: LevelBalanced costs 0.78% for 5x less time, and LevelFast costs 12.7%
-// for 27x less, from 1.7% to 64% per file.
+// for 50x less, from 1.7% to 64% per file.
 type Level int
 
 const (
@@ -57,7 +57,7 @@ type Options struct {
 	// size of the file itself; use io.LimitReader or similar for that.
 	MaxPixels int
 
-	// Concurrency is the number of goroutines used for parallel LZW compression.
+	// Concurrency is the number of goroutines used in each step.
 	// 0 or negative defaults to runtime.NumCPU().
 	Concurrency int
 
@@ -74,6 +74,7 @@ func (o Options) FramesConfig() frames.Config {
 		LossyTransparencyTolerance: o.LossyTransparencyTolerance,
 		LossyForceTransparentColor: o.LossyForceTransparentColor,
 		MaxPixels:                  o.MaxPixels,
+		Concurrency:                o.Concurrency,
 	}
 }
 

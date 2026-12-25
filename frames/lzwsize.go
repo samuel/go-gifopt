@@ -27,12 +27,10 @@ type lzwSizer struct {
 }
 
 // size returns the compressed size of pix at the given literal width, or false as soon
-// as it is known to be limit or more.
-func (s *lzwSizer) size(pix []byte, litWidth, limit int) (int, bool) {
-	maxBits := math.MaxInt
-	if limit <= math.MaxInt/8 {
-		maxBits = (limit - 1) * 8
-	}
+// as it is known to be limit() or more. The limit can go down in the meantime. It is
+// read each time the dictionary fills up, and at the end.
+func (s *lzwSizer) size(pix []byte, litWidth int, limit func() int) (int, bool) {
+	maxBits := bitsBelow(limit())
 	clear(s.table[:])
 
 	clearCode := uint32(1) << litWidth
@@ -74,6 +72,7 @@ func (s *lzwSizer) size(pix []byte, litWidth, limit int) (int, bool) {
 				bits += width // a clear code
 				clear(s.table[:])
 				width, hi, overflow = litWidth+1, clearCode+1, clearCode<<1
+				maxBits = bitsBelow(limit())
 				continue
 			}
 			s.table[slot] = key<<12 | hi
@@ -91,13 +90,21 @@ func (s *lzwSizer) size(pix []byte, litWidth, limit int) (int, bool) {
 	}
 	bits += width // the end code
 
-	if bits > maxBits {
+	if bits > bitsBelow(limit()) {
 		return 0, false
 	}
 	return (bits + 7) / 8, true
 }
 
+// bitsBelow returns the most bits that take fewer than size bytes.
+func bitsBelow(size int) int {
+	if size > math.MaxInt/8 {
+		return math.MaxInt
+	}
+	return (size - 1) * 8
+}
+
 // imageSize is size for an image, coded the way gifenc will code it.
-func (s *lzwSizer) imageSize(im *image.Paletted, limit int) (int, bool) {
+func (s *lzwSizer) imageSize(im *image.Paletted, limit func() int) (int, bool) {
 	return s.size(gifpix.Pix(im), gifpix.LitWidth(im), limit)
 }

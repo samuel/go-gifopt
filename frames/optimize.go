@@ -47,9 +47,12 @@ type Config struct {
 	LossyTransparencyTolerance int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
-	// no limit. Optimize needs about 20 bytes per pixel of that area, and a few per
-	// pixel of the frames.
+	// no limit. Optimize needs up to about 35 bytes per pixel of that area, and a
+	// few per pixel of the frames.
 	MaxPixels int
+	// Concurrency is the number of goroutines that compare ways of drawing a frame. 0 or
+	// negative defaults to runtime.NumCPU(). The output does not depend on it.
+	Concurrency int
 }
 
 // ErrTooManyPixels is returned, wrapped, for a GIF over Config.MaxPixels.
