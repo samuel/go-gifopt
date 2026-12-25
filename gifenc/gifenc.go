@@ -5,6 +5,7 @@ package gifenc
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -340,7 +341,10 @@ type Progress struct {
 
 // EncodeAll writes the images in g to w in GIF format using optimized LZW compression.
 // Frames are compressed in parallel and written in order.
-func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
+//
+// If ctx is done before encoding is, EncodeAll stops the search and returns ctx.Err(). As
+// with a failed write, part of the GIF may have been written.
+func EncodeAll(ctx context.Context, w io.Writer, g *gif.GIF, o *Options) error {
 	var opts Options
 	if o != nil {
 		opts = *o
@@ -369,6 +373,9 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 	// Everything is checked before anything is written, so a GIF that cannot be encoded
 	// leaves w alone.
 	if err := validate(&eg); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
@@ -417,10 +424,13 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 	for range cap(slots) {
 		slots <- struct{}{}
 	}
-	// abort releases workers blocked on a slot when the writer gives up early.
-	abort := make(chan struct{})
-	var abortOnce sync.Once
-	stopWorkers := func() { abortOnce.Do(func() { close(abort) }) }
+	// Canceling ctx stops the workers, when the writer gives up early or has every frame.
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 
 	var (
 		globalBytesDone  atomic.Int64
@@ -455,12 +465,11 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 	}
 	close(work)
 
-	var wg sync.WaitGroup
 	for range concurrency {
 		wg.Go(func() {
 			for {
 				select {
-				case <-abort:
+				case <-ctx.Done():
 					return
 				case <-slots:
 				}
@@ -489,9 +498,11 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 						callProgress()
 					}
 				}
-				compressed, err := lzw.Encode(fd.pix, fd.litWidth, frameOpts)
-				globalFramesDone.Add(1)
-				callProgress() // report frame completion with updated FramesDone
+				compressed, err := lzw.Encode(ctx, fd.pix, fd.litWidth, frameOpts)
+				if err == nil {
+					globalFramesDone.Add(1)
+					callProgress() // report frame completion with updated FramesDone
+				}
 				results[i] <- compressResult{fd.header, compressed, err}
 			}
 		})
@@ -499,23 +510,22 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 
 	// Write frames in order, releasing a slot per frame so the workers can continue.
 	for i := range nFrames {
-		res := <-results[i]
+		var res compressResult
+		select {
+		case res = <-results[i]:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		if res.err != nil {
-			stopWorkers()
-			wg.Wait()
 			return res.err
 		}
 		e.write(res.header)
 		e.write(res.compressed)
 		if e.err != nil {
-			stopWorkers()
-			wg.Wait()
 			return e.err
 		}
 		slots <- struct{}{}
 	}
-	stopWorkers()
-	wg.Wait()
 
 	e.writeByte(sTrailer)
 	if e.err != nil {
@@ -527,8 +537,9 @@ func EncodeAll(w io.Writer, g *gif.GIF, o *Options) error {
 // Encode writes the image m to w in GIF format using optimized LZW compression.
 //
 // Unless m is already paletted with at most NumColors colors, it is converted using
-// the Quantizer and Drawer in o.
-func Encode(w io.Writer, m image.Image, o *Options) error {
+// the Quantizer and Drawer in o. ctx stops the encoding as in EncodeAll, but not that
+// conversion.
+func Encode(ctx context.Context, w io.Writer, m image.Image, o *Options) error {
 	b := m.Bounds()
 	if b.Dx() >= 1<<16 || b.Dy() >= 1<<16 {
 		return errors.New("gifenc: image is too large to encode")
@@ -570,7 +581,7 @@ func Encode(w io.Writer, m image.Image, o *Options) error {
 		pm = &dup
 	}
 
-	return EncodeAll(w, &gif.GIF{
+	return EncodeAll(ctx, w, &gif.GIF{
 		Image: []*image.Paletted{pm},
 		Delay: []int{0},
 		Config: image.Config{

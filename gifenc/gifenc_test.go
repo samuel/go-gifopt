@@ -34,7 +34,7 @@ func makeTestGIF() *stdgif.GIF {
 func TestEncodeAll_roundtrip(t *testing.T) {
 	g := makeTestGIF()
 	var buf bytes.Buffer
-	if err := gifenc.EncodeAll(&buf, g, nil); err != nil {
+	if err := gifenc.EncodeAll(t.Context(), &buf, g, nil); err != nil {
 		t.Fatalf("EncodeAll: %v", err)
 	}
 	out, err := stdgif.DecodeAll(bytes.NewReader(buf.Bytes()))
@@ -72,7 +72,7 @@ func TestEncode_singleFrame(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := gifenc.Encode(&buf, img, nil); err != nil {
+	if err := gifenc.Encode(t.Context(), &buf, img, nil); err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestEncodeAll_matchesStdlib(t *testing.T) {
 		t.Fatalf("stdlib EncodeAll: %v", err)
 	}
 	var optBuf bytes.Buffer
-	if err := gifenc.EncodeAll(&optBuf, g, nil); err != nil {
+	if err := gifenc.EncodeAll(t.Context(), &optBuf, g, nil); err != nil {
 		t.Fatalf("gifenc EncodeAll: %v", err)
 	}
 
@@ -124,7 +124,7 @@ func TestEncodeAll_severalTransparentEntries(t *testing.T) {
 	copy(im.Pix, []byte{0, 1, 2})
 
 	var buf bytes.Buffer
-	if err := gifenc.EncodeAll(&buf, &stdgif.GIF{Image: []*image.Paletted{im}, Delay: []int{0}}, nil); err != nil {
+	if err := gifenc.EncodeAll(t.Context(), &buf, &stdgif.GIF{Image: []*image.Paletted{im}, Delay: []int{0}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	out, err := stdgif.DecodeAll(&buf)
@@ -166,7 +166,7 @@ func TestEncodeAll_rejectsInvalid(t *testing.T) {
 			breakIt(g)
 			// EncodeAll uses a *bufio.Writer as it is, so a partial header would show.
 			w := bufio.NewWriter(&bytes.Buffer{})
-			if err := gifenc.EncodeAll(w, g, nil); err == nil {
+			if err := gifenc.EncodeAll(t.Context(), w, g, nil); err == nil {
 				t.Error("accepted")
 			}
 			if n := w.Buffered(); n > 0 {
@@ -176,7 +176,7 @@ func TestEncodeAll_rejectsInvalid(t *testing.T) {
 	}
 
 	t.Run("nil", func(t *testing.T) {
-		if err := gifenc.EncodeAll(&bytes.Buffer{}, nil, nil); err == nil {
+		if err := gifenc.EncodeAll(t.Context(), &bytes.Buffer{}, nil, nil); err == nil {
 			t.Error("accepted")
 		}
 	})

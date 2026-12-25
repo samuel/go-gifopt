@@ -64,7 +64,7 @@ func BenchmarkOptimize(b *testing.B) {
 				// Optimize works in place, so each iteration needs fresh frames.
 				// The build is included in the measurement for all sizes alike.
 				g := syntheticAnimation(s.w, s.h, s.nFrames)
-				if err := frames.Optimize(g, frames.Config{}); err != nil {
+				if err := frames.Optimize(b.Context(), g, frames.Config{}); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -90,7 +90,7 @@ func BenchmarkOptimizeCorpusGIF(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				if err := frames.Optimize(g, frames.Config{}); err != nil {
+				if err := frames.Optimize(b.Context(), g, frames.Config{}); err != nil {
 					b.Fatal(err)
 				}
 			}

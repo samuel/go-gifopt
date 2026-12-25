@@ -31,7 +31,7 @@ func stripGIFSubBlocks(data []byte) []byte {
 // roundTrip encodes data with lzwopt and decodes with compress/lzw, returning the decoded bytes.
 func roundTrip(t *testing.T, data []byte, minCodeSize int, opts Options) []byte {
 	t.Helper()
-	encoded, err := Encode(data, minCodeSize, opts)
+	encoded, err := Encode(t.Context(), data, minCodeSize, opts)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestRoundTrip(t *testing.T) {
 
 func TestEmptyInput(t *testing.T) {
 	opts := DefaultOptions()
-	encoded, err := Encode([]byte{}, 2, opts)
+	encoded, err := Encode(t.Context(), []byte{}, 2, opts)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestSizeVsStd(t *testing.T) {
 
 	for _, tc := range inputs {
 		t.Run(tc.name, func(t *testing.T) {
-			encoded, err := Encode(tc.data, tc.minCodeSize, opts)
+			encoded, err := Encode(t.Context(), tc.data, tc.minCodeSize, opts)
 			if err != nil {
 				t.Fatalf("Encode: %v", err)
 			}
@@ -210,7 +210,7 @@ func TestSizeVsStdGIF(t *testing.T) {
 			minCodeSize = 8
 		}
 
-		encoded, err := Encode(pixels, minCodeSize, opts)
+		encoded, err := Encode(t.Context(), pixels, minCodeSize, opts)
 		if err != nil {
 			t.Fatalf("frame %d Encode: %v", i, err)
 		}
@@ -242,7 +242,7 @@ func TestAlignmentInvariant(t *testing.T) {
 		opts := DefaultOptions()
 		opts.Alignment = a
 
-		encoded, err := Encode(data, minCodeSize, opts)
+		encoded, err := Encode(t.Context(), data, minCodeSize, opts)
 		if err != nil {
 			t.Fatalf("alignment=%d Encode: %v", a, err)
 		}
@@ -356,11 +356,11 @@ func TestNonGreedyGIF(t *testing.T) {
 			t.Errorf("frame %d: non-greedy round-trip mismatch", i)
 		}
 
-		greedyEnc, err := Encode(pixels, minCodeSize, greedyOpts)
+		greedyEnc, err := Encode(t.Context(), pixels, minCodeSize, greedyOpts)
 		if err != nil {
 			t.Fatalf("frame %d: greedy Encode: %v", i, err)
 		}
-		ngEnc, err := Encode(pixels, minCodeSize, ngOpts)
+		ngEnc, err := Encode(t.Context(), pixels, minCodeSize, ngOpts)
 		if err != nil {
 			t.Fatalf("frame %d: non-greedy Encode: %v", i, err)
 		}
@@ -473,7 +473,7 @@ func TestMaxDictionaryValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := DefaultOptions()
 			opts.MaxDictionary = tc.maxDict
-			_, err := Encode(data, tc.minCodeSize, opts)
+			_, err := Encode(t.Context(), data, tc.minCodeSize, opts)
 			if tc.wantErr && err == nil {
 				t.Fatalf("MaxDictionary %d: expected an error", tc.maxDict)
 			}
@@ -546,7 +546,7 @@ func TestAlignmentPositionsControlsTheSweep(t *testing.T) {
 	for _, positions := range []int{1, 16, 128, 2048} {
 		opts := DefaultOptions()
 		opts.AlignmentPositions = positions
-		out, err := Encode(data, 6, opts)
+		out, err := Encode(t.Context(), data, 6, opts)
 		if err != nil {
 			t.Fatalf("positions %d: %v", positions, err)
 		}
@@ -585,13 +585,13 @@ func TestWorkersMatchSequential(t *testing.T) {
 
 	for in, data := range inputs {
 		for cn, opts := range configs {
-			want, err := Encode(data, 6, opts)
+			want, err := Encode(t.Context(), data, 6, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, n := range []int{1, 2, 7} {
 				t.Run(fmt.Sprintf("%s/%s/workers=%d", in, cn, n), func(t *testing.T) {
-					got, err := NewWorkers(n).Encode(data, 6, opts)
+					got, err := NewWorkers(n).Encode(t.Context(), data, 6, opts)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -605,10 +605,10 @@ func TestWorkersMatchSequential(t *testing.T) {
 }
 
 func TestEncodeRejectsBytesAboveTheClearCode(t *testing.T) {
-	if _, err := Encode([]byte{0, 1, 2, 3, 4}, 2, DefaultOptions()); err == nil {
+	if _, err := Encode(t.Context(), []byte{0, 1, 2, 3, 4}, 2, DefaultOptions()); err == nil {
 		t.Error("expected an error for byte 4 at minCodeSize 2")
 	}
-	if _, err := Encode([]byte{0, 1, 2, 3}, 2, DefaultOptions()); err != nil {
+	if _, err := Encode(t.Context(), []byte{0, 1, 2, 3}, 2, DefaultOptions()); err != nil {
 		t.Errorf("bytes below the clear code: %v", err)
 	}
 }

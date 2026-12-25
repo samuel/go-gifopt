@@ -191,7 +191,7 @@ func TestRunMatchesLibrary(t *testing.T) {
 	stdout, stderr := runCommand(t, 0, "-verify", in)
 
 	var want bytes.Buffer
-	if err := gifopt.Optimize(&want, bytes.NewReader(data), nil); err != nil {
+	if err := gifopt.Optimize(t.Context(), &want, bytes.NewReader(data), nil); err != nil {
 		t.Fatal(err)
 	}
 	if want.Len() >= len(data) {
@@ -236,7 +236,7 @@ func TestRunToStdout(t *testing.T) {
 
 func TestRunKeepsSmallerInput(t *testing.T) {
 	var buf bytes.Buffer
-	if err := gifopt.OptimizeGIF(&buf, giftest.Noise(), &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+	if err := gifopt.OptimizeGIF(t.Context(), &buf, giftest.Noise(), &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

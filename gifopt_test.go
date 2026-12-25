@@ -2,6 +2,7 @@ package gifopt_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image/gif"
 	"io"
@@ -29,7 +30,7 @@ func TestOptimizeIsLossless(t *testing.T) {
 					t.Fatal(err)
 				}
 				var out bytes.Buffer
-				if err := gifopt.Optimize(&out, bytes.NewReader(in.Bytes()), &gifopt.Options{Level: level}); err != nil {
+				if err := gifopt.Optimize(t.Context(), &out, bytes.NewReader(in.Bytes()), &gifopt.Options{Level: level}); err != nil {
 					t.Fatalf("level %d: %v", level, err)
 				}
 				got, err := gifdecode.Decode(out.Bytes(), 0)
@@ -52,15 +53,15 @@ func TestOptimizeIsTheTwoSteps(t *testing.T) {
 	for _, f := range giftest.Fixtures() {
 		t.Run(f.Name, func(t *testing.T) {
 			var got bytes.Buffer
-			if err := gifopt.OptimizeGIF(&got, f.GIF(), nil); err != nil {
+			if err := gifopt.OptimizeGIF(t.Context(), &got, f.GIF(), nil); err != nil {
 				t.Fatal(err)
 			}
 			g := f.GIF()
-			if err := frames.Optimize(g, frames.Config{}); err != nil {
+			if err := frames.Optimize(t.Context(), g, frames.Config{}); err != nil {
 				t.Fatal(err)
 			}
 			var want bytes.Buffer
-			if err := gifenc.EncodeAll(&want, g, nil); err != nil {
+			if err := gifenc.EncodeAll(t.Context(), &want, g, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(got.Bytes(), want.Bytes()) {
@@ -126,7 +127,7 @@ func TestLevels(t *testing.T) {
 func TestOptimizeNeverGrows(t *testing.T) {
 	g := giftest.Noise()
 	var in bytes.Buffer
-	if err := gifopt.OptimizeGIF(&in, g, &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+	if err := gifopt.OptimizeGIF(t.Context(), &in, g, &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
 		t.Fatal(err)
 	}
 	fast := &gifopt.Options{Level: gifopt.LevelFast}
@@ -136,7 +137,7 @@ func TestOptimizeNeverGrows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reencoded bytes.Buffer
-	if err := gifopt.OptimizeGIF(&reencoded, g, fast); err != nil {
+	if err := gifopt.OptimizeGIF(t.Context(), &reencoded, g, fast); err != nil {
 		t.Fatal(err)
 	}
 	if reencoded.Len() <= in.Len() {
@@ -144,7 +145,7 @@ func TestOptimizeNeverGrows(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := gifopt.Optimize(&out, bytes.NewReader(in.Bytes()), fast); err != nil {
+	if err := gifopt.Optimize(t.Context(), &out, bytes.NewReader(in.Bytes()), fast); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(out.Bytes(), in.Bytes()) {
@@ -158,10 +159,10 @@ func TestOptimizeKeepsSharedColorTable(t *testing.T) {
 			continue
 		}
 		var before, after bytes.Buffer
-		if err := gifenc.EncodeAll(&before, f.GIF(), nil); err != nil {
+		if err := gifenc.EncodeAll(t.Context(), &before, f.GIF(), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := gifopt.OptimizeGIF(&after, f.GIF(), nil); err != nil {
+		if err := gifopt.OptimizeGIF(t.Context(), &after, f.GIF(), nil); err != nil {
 			t.Fatal(err)
 		}
 		if after.Len() > before.Len() {
@@ -178,10 +179,10 @@ func TestOptimizeMaxPixels(t *testing.T) {
 	if err := gif.EncodeAll(&in, giftest.Fixtures()[0].GIF()); err != nil {
 		t.Fatal(err)
 	}
-	if err := gifopt.Optimize(io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w * h * n}); err != nil {
+	if err := gifopt.Optimize(t.Context(), io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w * h * n}); err != nil {
 		t.Errorf("at the limit: %v", err)
 	}
-	err := gifopt.Optimize(io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w*h*n - 1})
+	err := gifopt.Optimize(t.Context(), io.Discard, bytes.NewReader(in.Bytes()), &gifopt.Options{MaxPixels: w*h*n - 1})
 	if !errors.Is(err, gifopt.ErrTooManyPixels) {
 		t.Errorf("over the limit: got %v, want ErrTooManyPixels", err)
 	}
@@ -189,8 +190,27 @@ func TestOptimizeMaxPixels(t *testing.T) {
 	// Cut off after the first frame's header, so decoding would fail. The limit has to be
 	// reported instead, which shows it is checked first.
 	truncated := in.Bytes()[:bytes.IndexByte(in.Bytes(), ',')+10]
-	err = gifopt.Optimize(io.Discard, bytes.NewReader(truncated), &gifopt.Options{MaxPixels: 1})
+	err = gifopt.Optimize(t.Context(), io.Discard, bytes.NewReader(truncated), &gifopt.Options{MaxPixels: 1})
 	if !errors.Is(err, gifopt.ErrTooManyPixels) {
 		t.Errorf("truncated file: got %v, want ErrTooManyPixels", err)
+	}
+}
+
+func TestOptimizeCanceled(t *testing.T) {
+	var in bytes.Buffer
+	if err := gif.EncodeAll(&in, giftest.Noise()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	err := gifopt.Optimize(ctx, &out, &in, &gifopt.Options{
+		Progress: func(gifenc.Progress) { cancel() },
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
+	if out.Len() > 0 {
+		t.Errorf("%d bytes were written", out.Len())
 	}
 }

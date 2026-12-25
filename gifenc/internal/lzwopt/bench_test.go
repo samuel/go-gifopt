@@ -94,7 +94,7 @@ func BenchmarkEncode(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_, err := Encode(data, minCodeSize, opts)
+		_, err := Encode(b.Context(), data, minCodeSize, opts)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func BenchmarkEncodeAutoAlignment(b *testing.B) {
 	opts := DefaultOptions()
 	b.ReportAllocs()
 	for range b.N {
-		if _, err := Encode(data, minCodeSize, opts); err != nil {
+		if _, err := Encode(b.Context(), data, minCodeSize, opts); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -153,7 +153,7 @@ func BenchmarkEncodeGIF(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_, err := Encode(pixels, minCodeSize, opts)
+		_, err := Encode(b.Context(), pixels, minCodeSize, opts)
 		if err != nil {
 			b.Fatal(err)
 		}

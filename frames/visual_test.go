@@ -10,6 +10,7 @@ package frames_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/gif"
@@ -226,7 +227,7 @@ func TestOptimizeIsLosslessCorpus(t *testing.T) {
 func TestEncodersAreLossless(t *testing.T) {
 	encoders := []struct {
 		name   string
-		encode func(*gif.GIF) ([]byte, error)
+		encode func(context.Context, *gif.GIF) ([]byte, error)
 	}{
 		{"stdlib", encodeStdlib},
 		{"gifenc", encodeGifenc},
@@ -238,7 +239,7 @@ func TestEncodersAreLossless(t *testing.T) {
 		for _, enc := range encoders {
 			t.Run(f.Name+"/"+enc.name, func(t *testing.T) {
 				orig := f.GIF()
-				data, err := enc.encode(f.GIF())
+				data, err := enc.encode(t.Context(), f.GIF())
 				if err != nil {
 					t.Fatalf("encode: %v", err)
 				}
@@ -256,7 +257,7 @@ func TestEncodersAreLossless(t *testing.T) {
 	}
 }
 
-func encodeStdlib(g *gif.GIF) ([]byte, error) {
+func encodeStdlib(_ context.Context, g *gif.GIF) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := gif.EncodeAll(&buf, g); err != nil {
 		return nil, err
@@ -264,9 +265,9 @@ func encodeStdlib(g *gif.GIF) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func encodeGifenc(g *gif.GIF) ([]byte, error) {
+func encodeGifenc(ctx context.Context, g *gif.GIF) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := gifenc.EncodeAll(&buf, g, nil); err != nil {
+	if err := gifenc.EncodeAll(ctx, &buf, g, nil); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -277,11 +278,11 @@ func encodeGifenc(g *gif.GIF) ([]byte, error) {
 // compression ratio.
 const coarseAlignment = 1 << 16
 
-func encodeGifencCoarse(g *gif.GIF) ([]byte, error) {
+func encodeGifencCoarse(ctx context.Context, g *gif.GIF) ([]byte, error) {
 	opts := gifenc.DefaultLZWOptions()
 	opts.Alignment = coarseAlignment
 	var buf bytes.Buffer
-	if err := gifenc.EncodeAll(&buf, g, &gifenc.Options{LZW: &opts}); err != nil {
+	if err := gifenc.EncodeAll(ctx, &buf, g, &gifenc.Options{LZW: &opts}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -289,7 +290,7 @@ func encodeGifencCoarse(g *gif.GIF) ([]byte, error) {
 
 // runGate optimizes a GIF, re-encodes it, and reports every way the result differs
 // from the original. Failures become skips for cases with a blockedBy marker.
-func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, lossy bool, tolerance int, encode func(*gif.GIF) ([]byte, error)) {
+func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, lossy bool, tolerance int, encode func(context.Context, *gif.GIF) ([]byte, error)) {
 	t.Helper()
 
 	reference := c.load(t)
@@ -305,12 +306,12 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 
-	if err := frames.Optimize(subject, cfg); err != nil {
+	if err := frames.Optimize(t.Context(), subject, cfg); err != nil {
 		fail("Optimize returned an error: %v", err)
 	} else {
 		problems = append(problems, checkContract(subject, refDuration, refW, refH)...)
 
-		data, err := encode(subject)
+		data, err := encode(t.Context(), subject)
 		if err != nil {
 			fail("re-encoding the optimized GIF failed: %v", err)
 		} else {

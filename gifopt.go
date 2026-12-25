@@ -8,6 +8,7 @@ package gifopt
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image/gif"
 	"io"
@@ -112,7 +113,10 @@ func withSearch(opts gifenc.LZWOptions, positions int, nonGreedy bool) gifenc.LZ
 // defaults.
 //
 // It reads r to the end and holds both files in memory.
-func Optimize(w io.Writer, r io.Reader, opts *Options) error {
+//
+// If ctx is done before the result is ready, Optimize returns ctx.Err() without writing
+// anything. ctx does not interrupt reading r or decoding.
+func Optimize(ctx context.Context, w io.Writer, r io.Reader, opts *Options) error {
 	in, err := io.ReadAll(r)
 	if err != nil {
 		return fmt.Errorf("gifopt: reading: %w", err)
@@ -126,7 +130,7 @@ func Optimize(w io.Writer, r io.Reader, opts *Options) error {
 		return fmt.Errorf("gifopt: decoding: %w", err)
 	}
 	var out bytes.Buffer
-	if err := OptimizeGIF(&out, g, opts); err != nil {
+	if err := OptimizeGIF(ctx, &out, g, opts); err != nil {
 		return err
 	}
 	result := out.Bytes()
@@ -143,7 +147,9 @@ func Optimize(w io.Writer, r io.Reader, opts *Options) error {
 // Prefer Optimize for a file. gif.DecodeAll gives a frame that has no graphic control
 // extension the disposal method of the frame before it, which Optimize corrects and
 // OptimizeGIF cannot detect.
-func OptimizeGIF(w io.Writer, g *gif.GIF, opts *Options) error {
+//
+// If ctx is done first, it returns ctx.Err(), and may have written part of the GIF.
+func OptimizeGIF(ctx context.Context, w io.Writer, g *gif.GIF, opts *Options) error {
 	var o Options
 	if opts != nil {
 		o = *opts
@@ -152,8 +158,8 @@ func OptimizeGIF(w io.Writer, g *gif.GIF, opts *Options) error {
 	if err != nil {
 		return err
 	}
-	if err := frames.Optimize(g, o.FramesConfig()); err != nil {
+	if err := frames.Optimize(ctx, g, o.FramesConfig()); err != nil {
 		return err
 	}
-	return gifenc.EncodeAll(w, g, &encOpts)
+	return gifenc.EncodeAll(ctx, w, g, &encOpts)
 }

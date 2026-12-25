@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -250,6 +251,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 // processFile optimizes one file. It writes its report to stdout, or to stderr when
 // outPath is "-" and the GIF itself goes to stdout.
 func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settings) error {
+	ctx := context.Background()
 	report := stdout
 	if outPath == "-" {
 		report = stderr
@@ -295,7 +297,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		printf("      Skipped at this optimization level; the frames are re-encoded as they came in\n")
 	} else {
 		framesBefore := len(g.Image)
-		if err := frames.Optimize(g, cfg.frames); err != nil {
+		if err := frames.Optimize(ctx, g, cfg.frames); err != nil {
 			return fmt.Errorf("frame optimization: %w", err)
 		}
 		framesAfter := len(g.Image)
@@ -348,7 +350,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 	}
 
 	var outBuf bytes.Buffer
-	if err := gifenc.EncodeAll(&outBuf, g, &encOpts); err != nil {
+	if err := gifenc.EncodeAll(ctx, &outBuf, g, &encOpts); err != nil {
 		return fmt.Errorf("LZW encoding: %w", err)
 	}
 	printf("\r                                        \r") // clear progress line

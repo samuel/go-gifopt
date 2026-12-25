@@ -1,5 +1,7 @@
 package lzwopt
 
+import "context"
+
 // split is a place a swept block could end: the block from the swept position to pos
 // costs bits, terminator included.
 type split struct {
@@ -80,7 +82,14 @@ func NewWorkers(n int) *Workers {
 	return &Workers{tokens: make(chan struct{}, max(n, 1))}
 }
 
-func (w *Workers) acquire() { w.tokens <- struct{}{} }
+func (w *Workers) acquire(ctx context.Context) error {
+	select {
+	case w.tokens <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 func (w *Workers) tryAcquire() bool {
 	select {
@@ -102,8 +111,9 @@ type sweepJob struct {
 
 // optimizeAndMerge runs the right-to-left DP sweep to find the optimal split points,
 // then encodes the data in one forward pass. The sweep borrows idle workers from w
-// when it is non-nil.
-func (e *lzwEncoder) optimizeAndMerge(opts Options, w *Workers) *BitStream {
+// when it is non-nil. It checks ctx before each block of the sweep, and no borrowed
+// worker is still running when it returns.
+func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Workers) (*BitStream, error) {
 	n := len(e.data)
 
 	alignment := resolveAlignment(opts.Alignment, opts.AlignmentPositions, n)
@@ -176,6 +186,14 @@ func (e *lzwEncoder) optimizeAndMerge(opts Options, w *Workers) *BitStream {
 	// started is the first job neither scanned here nor handed out.
 	started := 0
 	for k := range total {
+		if err := ctx.Err(); err != nil {
+			for i := range jobs {
+				if jobs[i].borrowed {
+					<-jobs[i].done
+				}
+			}
+			return nil, err
+		}
 		pos := jobPos(k)
 		started = max(started, k+1)
 		if w != nil {
@@ -234,5 +252,5 @@ func (e *lzwEncoder) optimizeAndMerge(opts Options, w *Workers) *BitStream {
 		pos += length
 	}
 
-	return bs
+	return bs, nil
 }

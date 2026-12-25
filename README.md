@@ -8,7 +8,7 @@ API documentation: <https://pkg.go.dev/samuelks.com/gifopt>
 ```go
 import "samuelks.com/gifopt"
 
-err := gifopt.Optimize(output, input, nil) // io.Writer, io.Reader, *gifopt.Options
+err := gifopt.Optimize(ctx, output, input, nil) // io.Writer, io.Reader, *gifopt.Options
 ```
 
 `Options` sets the optimization `Level` (fast, balanced or thorough, all lossless),
@@ -18,6 +18,10 @@ enables the lossy settings, and controls concurrency and progress reporting.
 If the result would not be smaller than the input, `Optimize` and the `gifopt` command
 write the input unchanged. `OptimizeGIF` has no original file to fall back to, so it
 always writes its result.
+
+Canceling `ctx` stops the work and returns `ctx.Err()`. `Optimize` writes nothing in that
+case. The other functions that take a context may have written part of the GIF, or partly
+rewritten the frames. Reading the input and decoding it are not interrupted.
 
 Give `Optimize` the file rather than decoding it yourself when you can. Go's `image/gif`
 misreads a frame that has no graphic control extension: it reports the previous frame's
@@ -51,8 +55,8 @@ import (
 )
 
 g, err := gif.DecodeAll(input)          // any *gif.GIF, decoded or built by hand
-err = frames.Optimize(g, frames.Config{})
-err = gifenc.EncodeAll(output, g, nil)  // like gif.EncodeAll; nil uses the defaults
+err = frames.Optimize(ctx, g, frames.Config{})
+err = gifenc.EncodeAll(ctx, output, g, nil)  // like gif.EncodeAll; nil uses the defaults
 ```
 
 Or from the command line:
@@ -140,9 +144,9 @@ Packages
 
 | Package | What it does |
 | --- | --- |
-| `gifopt` | The entry point. `Optimize(w, r, opts)` runs the frame optimizer and the encoder in one call, at a chosen `Level`. |
-| `frames` | The frame optimizer. `Optimize(g, cfg)` rewrites frames in place; `Scale(g, n)` enlarges every frame by an integer factor. |
-| `gifenc` | A GIF encoder with optimized LZW. `EncodeAll(w, g, opts)` and `Encode(w, m, opts)` mirror `image/gif`; `Options` adds the LZW search settings, concurrency and progress reporting. |
+| `gifopt` | The entry point. `Optimize(ctx, w, r, opts)` runs the frame optimizer and the encoder in one call, at a chosen `Level`. |
+| `frames` | The frame optimizer. `Optimize(ctx, g, cfg)` rewrites frames in place; `Scale(g, n)` enlarges every frame by an integer factor. |
+| `gifenc` | A GIF encoder with optimized LZW. `EncodeAll(ctx, w, g, opts)` and `Encode(ctx, w, m, opts)` mirror `image/gif`, plus a context; `Options` adds the LZW search settings, concurrency and progress reporting. |
 | `gifdiff` | Compares two GIFs by what they render, not how they are structured, and merges consecutive frames that look identical. The optimizer's tests use it to check the output. |
 | `cmd/gifopt` | Runs the optimizer and the encoder on one or more files and reports how much each step saved. `-verify` checks the result with gifdiff. |
 | `cmd/gifdiff` | Reports visual differences between two GIFs. |

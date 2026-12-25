@@ -2,6 +2,7 @@ package frames
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/gif"
@@ -511,10 +512,11 @@ type chain struct {
 // the previous one, choosing a disposal method per frame.
 //
 // A nil images result means the animation cannot be expressed this way (see
-// deltaBuilder.build) and the caller must leave the frames unchanged.
+// deltaBuilder.build) and the caller must leave the frames unchanged. The error is
+// ctx.Err(), which is checked before each frame.
 //
 // It allocates at most five canvases regardless of frame count, or six with a tolerance.
-func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byte) {
+func deltaChain(ctx context.Context, c chain) (images []*image.Paletted, delays []int, disposal []byte, err error) {
 	// target is what a viewer must see while the current input frame is displayed,
 	// following the input's disposal methods.
 	target := gifcanvas.NewRect(c.bounds)
@@ -536,6 +538,9 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	var pals []*paletteIndex
 
 	for i, frame := range c.frames {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		if c.disposal[i] == gif.DisposalPrevious {
 			if saved == nil {
 				saved = gifcanvas.NewRect(c.bounds)
@@ -554,7 +559,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 				// previous one was displayed, so the change between them would be lost.
 				// This is rare enough to do without the tolerance.
 				c.cfg.LossyTransparencyTolerance = 0
-				return deltaChain(c)
+				return deltaChain(ctx, c)
 			}
 			unchanged = repeated
 			shown.CopyFrom(target)
@@ -572,7 +577,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 				// that frame left on the canvas, or a transparent one.
 				filler, ok := fillerFrame(canvas, canvas, pals[last])
 				if !ok {
-					return nil, nil, nil
+					return nil, nil, nil, nil
 				}
 				images = append(images, filler)
 				delays = append(delays, c.delays[i])
@@ -593,12 +598,12 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 		if !d.erase.Empty() {
 			if len(images) == 0 {
 				// Unreachable: the canvas starts fully transparent.
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			last := len(images) - 1
 			grown, ok := expandFrame(images[last], d.erase, canvas, pals[last])
 			if !ok {
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			images[last] = grown
 			disposal[last] = gif.DisposalBackground
@@ -609,7 +614,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 
 		out, size, ok := builder.build(d, target, canvas, frame, pal, math.MaxInt)
 		if !ok {
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
 
 		// A tolerant frame can paint only pixels that already matched. It has to show
@@ -642,7 +647,7 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 			// a pending clear. This also happens when every pixel is within the
 			// tolerance.
 			if out, ok = fillerFrame(target, canvas, pal); !ok {
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 		}
 
@@ -658,9 +663,9 @@ func deltaChain(c chain) (images []*image.Paletted, delays []int, disposal []byt
 	if len(images) == 0 {
 		// Unreachable: a redundant frame is only dropped when an earlier one was
 		// emitted, and the first frame falls back to a filler.
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return images, delays, disposal
+	return images, delays, disposal, nil
 }
 
 // advanceTarget applies an input frame's disposal method to target, readying it for

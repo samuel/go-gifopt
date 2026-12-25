@@ -4,7 +4,10 @@
 // output than a greedy LZW encoder.
 package lzwopt
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // Options controls the optimizer.
 type Options struct {
@@ -81,15 +84,16 @@ func resolveAlignment(alignment, positions, n int) int {
 }
 
 // Encode compresses data using optimized GIF LZW and returns GIF sub-block bytes.
-// minCodeSize is typically ceil(log2(numColors)) clamped to [2,8].
-func Encode(data []byte, minCodeSize int, opts Options) ([]byte, error) {
-	return (*Workers)(nil).Encode(data, minCodeSize, opts)
+// minCodeSize is typically ceil(log2(numColors)) clamped to [2,8]. If ctx is done before
+// the search is, Encode returns ctx.Err().
+func Encode(ctx context.Context, data []byte, minCodeSize int, opts Options) ([]byte, error) {
+	return (*Workers)(nil).Encode(ctx, data, minCodeSize, opts)
 }
 
 // Encode is the package-level Encode, run as one of w's workers. It waits for a worker
 // to be free, and borrows any others that are idle. A nil w searches on the calling
 // goroutine alone.
-func (w *Workers) Encode(data []byte, minCodeSize int, opts Options) ([]byte, error) {
+func (w *Workers) Encode(ctx context.Context, data []byte, minCodeSize int, opts Options) ([]byte, error) {
 	if minCodeSize < 2 || minCodeSize > 8 {
 		return nil, fmt.Errorf("lzwopt: minCodeSize %d out of range [2,8]", minCodeSize)
 	}
@@ -122,9 +126,14 @@ func (w *Workers) Encode(data []byte, minCodeSize int, opts Options) ([]byte, er
 		enc.prefix = prefixHashes(data)
 	}
 	if w != nil {
-		w.acquire()
+		if err := w.acquire(ctx); err != nil {
+			return nil, err
+		}
 		defer w.release()
 	}
-	bs := enc.optimizeAndMerge(opts, w)
+	bs, err := enc.optimizeAndMerge(ctx, opts, w)
+	if err != nil {
+		return nil, err
+	}
 	return bs.ToGIFSubBlocks(), nil
 }

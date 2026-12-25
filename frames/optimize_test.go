@@ -597,13 +597,13 @@ func TestOptimizeRejectsBadInput(t *testing.T) {
 	pal := testPalette()
 
 	t.Run("nil", func(t *testing.T) {
-		if err := Optimize(nil, Config{}); err == nil {
+		if err := Optimize(t.Context(), nil, Config{}); err == nil {
 			t.Error("expected an error for a nil GIF")
 		}
 	})
 
 	t.Run("no images", func(t *testing.T) {
-		if err := Optimize(&gif.GIF{}, Config{}); err == nil {
+		if err := Optimize(t.Context(), &gif.GIF{}, Config{}); err == nil {
 			t.Error("expected an error for a GIF with no images")
 		}
 	})
@@ -611,7 +611,7 @@ func TestOptimizeRejectsBadInput(t *testing.T) {
 	t.Run("delay count mismatch", func(t *testing.T) {
 		im := paletted(image.Rect(0, 0, 2, 1), pal, 0, 1)
 		g := testGIF([]*image.Paletted{im}, []int{10, 10}, 2, 1)
-		if err := Optimize(g, Config{}); err == nil {
+		if err := Optimize(t.Context(), g, Config{}); err == nil {
 			t.Error("expected an error when delays and images disagree")
 		}
 	})
@@ -619,7 +619,7 @@ func TestOptimizeRejectsBadInput(t *testing.T) {
 	t.Run("empty palette", func(t *testing.T) {
 		im := image.NewPaletted(image.Rect(0, 0, 2, 1), nil)
 		g := testGIF([]*image.Paletted{im}, []int{10}, 2, 1)
-		if err := Optimize(g, Config{}); err == nil {
+		if err := Optimize(t.Context(), g, Config{}); err == nil {
 			t.Error("expected an error for a frame with no palette")
 		}
 	})
@@ -629,7 +629,7 @@ func TestOptimizeRejectsBadInput(t *testing.T) {
 		bad := paletted(image.Rect(0, 0, 2, 1), pal, 0, 9) // the palette has 4 entries
 		for _, second := range []*image.Paletted{nil, bad} {
 			g := testGIF([]*image.Paletted{im, second}, []int{10, 10}, 2, 1)
-			if err := Optimize(g, Config{}); err == nil {
+			if err := Optimize(t.Context(), g, Config{}); err == nil {
 				t.Errorf("expected an error for %v", second)
 			}
 		}
@@ -662,7 +662,7 @@ func TestOptimizeAlwaysSetsDisposal(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.gif.Disposal = make([]byte, len(tc.gif.Image))
-			if err := Optimize(tc.gif, Config{}); err != nil {
+			if err := Optimize(t.Context(), tc.gif, Config{}); err != nil {
 				t.Fatal(err)
 			}
 			if len(tc.gif.Image) != tc.frames {
@@ -686,7 +686,7 @@ func TestOptimizeKeepsLogicalScreen(t *testing.T) {
 	b := paletted(image.Rect(0, 0, 4, 2), pal, 1, 1, 1, 1, 0, 0, 0, 0)
 	g := testGIF([]*image.Paletted{a, b}, []int{5, 5}, 8, 6)
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if g.Config.Width != 8 || g.Config.Height != 6 {
@@ -702,7 +702,7 @@ func TestOptimizeGrowsLogicalScreenToFitFrames(t *testing.T) {
 	b := paletted(image.Rect(0, 0, 4, 2), pal, 1, 1, 1, 1, 0, 0, 0, 0)
 	g := testGIF([]*image.Paletted{a, b}, []int{5, 5}, 2, 1)
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if g.Config.Width != 4 || g.Config.Height != 2 {
@@ -721,7 +721,7 @@ func TestOptimizeRemapsBackgroundIndex(t *testing.T) {
 	g.Config.ColorModel = color.Palette{tRed, tGreen, tBlue, tTransparent}
 	g.BackgroundIndex = 2
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := g.Config.ColorModel.(color.Palette)
@@ -754,7 +754,7 @@ func TestOptimizeDedupesByRenderedCanvas(t *testing.T) {
 		t.Fatal("fixture is wrong: the two frames already render identically")
 	}
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -789,7 +789,7 @@ func TestOptimizeSharedPaletteWithDuplicate(t *testing.T) {
 	}
 
 	reference, subject := build(), build()
-	if err := Optimize(subject, Config{}); err != nil {
+	if err := Optimize(t.Context(), subject, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if res := gifdiff.Compare(reference, subject); res.HasVisualDiff() {
@@ -810,7 +810,7 @@ func TestOptimizeDropsRedundantFrame(t *testing.T) {
 		clonePalettedImage(first), clonePalettedImage(repaint), clonePalettedImage(last),
 	}, []int{5, 7, 9}, 4, 1)
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.Image) != 2 {
@@ -844,7 +844,7 @@ func TestOptimizeKeepsFrameThatOnlyCarriesAClear(t *testing.T) {
 		Config:   image.Config{ColorModel: pal, Width: 2, Height: 1},
 	}
 
-	if err := Optimize(g, Config{}); err != nil {
+	if err := Optimize(t.Context(), g, Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.Image) != 2 {
@@ -1073,7 +1073,7 @@ func TestOptimizeToleranceBoundsTheError(t *testing.T) {
 		{0, false}, {2, false}, {3, true}, {8, true},
 	} {
 		reference, subject := build(), build()
-		if err := Optimize(subject, Config{LossyTransparencyTolerance: tc.tolerance}); err != nil {
+		if err := Optimize(t.Context(), subject, Config{LossyTransparencyTolerance: tc.tolerance}); err != nil {
 			t.Fatalf("tolerance %d: %v", tc.tolerance, err)
 		}
 		res := gifdiff.Compare(reference, subject)
@@ -1141,7 +1141,7 @@ func TestOptimizeClipsFramesToScreen(t *testing.T) {
 				return testGIF(ims, delays, 4, 3)
 			}
 			g := build()
-			if err := Optimize(g, Config{}); err != nil {
+			if err := Optimize(t.Context(), g, Config{}); err != nil {
 				t.Fatal(err)
 			}
 			for i, im := range g.Image {
@@ -1154,7 +1154,7 @@ func TestOptimizeClipsFramesToScreen(t *testing.T) {
 				encode func(io.Writer, *gif.GIF) error
 			}{
 				{"stdlib", gif.EncodeAll},
-				{"gifenc", func(w io.Writer, g *gif.GIF) error { return gifenc.EncodeAll(w, g, nil) }},
+				{"gifenc", func(w io.Writer, g *gif.GIF) error { return gifenc.EncodeAll(t.Context(), w, g, nil) }},
 			} {
 				var buf bytes.Buffer
 				if err := enc.encode(&buf, g); err != nil {
@@ -1233,7 +1233,7 @@ func TestOptimizeToleranceKeepsStates(t *testing.T) {
 		{LossyTransparencyTolerance: 4, DisableFrameCompressibilityCheck: true},
 	} {
 		reference, subject := build(), build()
-		if err := Optimize(subject, cfg); err != nil {
+		if err := Optimize(t.Context(), subject, cfg); err != nil {
 			t.Fatal(err)
 		}
 		res := gifdiff.Compare(reference, subject)
@@ -1280,7 +1280,7 @@ func TestOptimizeToleranceKeepsStateAlreadyOnCanvas(t *testing.T) {
 	}
 
 	reference, subject := build(), build()
-	if err := Optimize(subject, Config{LossyTransparencyTolerance: 4}); err != nil {
+	if err := Optimize(t.Context(), subject, Config{LossyTransparencyTolerance: 4}); err != nil {
 		t.Fatal(err)
 	}
 	res := gifdiff.Compare(reference, subject)
@@ -1363,7 +1363,7 @@ func TestOptimizeRebuildsFramesMissingAColor(t *testing.T) {
 		}
 		g := f.GIF()
 		full := g.Image[0].Rect
-		if err := Optimize(g, Config{}); err != nil {
+		if err := Optimize(t.Context(), g, Config{}); err != nil {
 			t.Fatal(err)
 		}
 		for i, im := range g.Image[1:] {
@@ -1386,7 +1386,7 @@ func TestOptimizeHugeScreen(t *testing.T) {
 		paletted(image.Rect(size-2, size-1, size, size), pal, 0, 2),
 	}, []int{5, 5}, size, size)
 
-	if err := Optimize(g, Config{MaxPixels: 4}); err != nil {
+	if err := Optimize(t.Context(), g, Config{MaxPixels: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if g.Config.Width != size || g.Config.Height != size {
@@ -1404,7 +1404,7 @@ func TestOptimizeMaxPixels(t *testing.T) {
 		paletted(image.Rect(60000, 60000, 60001, 60001), pal, 1),
 	}, []int{5, 5}, 0, 0)
 
-	if err := Optimize(g, Config{MaxPixels: 1 << 20}); !errors.Is(err, ErrTooManyPixels) {
+	if err := Optimize(t.Context(), g, Config{MaxPixels: 1 << 20}); !errors.Is(err, ErrTooManyPixels) {
 		t.Errorf("got %v, want ErrTooManyPixels", err)
 	}
 }
