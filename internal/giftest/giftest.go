@@ -294,6 +294,34 @@ func Fixtures() []Fixture {
 			},
 		},
 		{
+			Name: "new-colors-per-frame",
+			Why:  "more than 256 colors overall and small changes, each in new colors, so most of a frame's palette is not needed once only the change is painted",
+			GIF: func() *gif.GIF {
+				const n, still, fresh = 32, 200, 16
+				var ims []*image.Paletted
+				for f := range 8 {
+					pal := make(color.Palette, 0, still+fresh)
+					for i := range still {
+						pal = append(pal, color.RGBA{R: uint8(i), G: uint8(255 - i), A: 0xFF})
+					}
+					for i := range fresh {
+						pal = append(pal, color.RGBA{R: uint8(i), G: uint8(f), B: 0xFF, A: 0xFF})
+					}
+					im := image.NewPaletted(image.Rect(0, 0, n, n), pal)
+					for i := range im.Pix {
+						im.Pix[i] = byte(i % still)
+					}
+					for i := range fresh {
+						im.Pix[im.PixOffset(3*f+i%4, 5+i/4)] = byte(still + i)
+					}
+					ims = append(ims, im)
+				}
+				g := animation(ims, []int{5, 5, 5, 5, 5, 5, 5, 5}, nil, nil)
+				g.Config.Width, g.Config.Height = n, n
+				return g
+			},
+		},
+		{
 			Name: "zero-delays",
 			Why:  "every delay is zero, so no state has a nonzero duration",
 			GIF: func() *gif.GIF {

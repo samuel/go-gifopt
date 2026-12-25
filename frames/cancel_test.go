@@ -34,11 +34,11 @@ func TestOptimizeCanceled(t *testing.T) {
 	}
 }
 
-// The context has to be checked for every frame, both while the palettes are cleaned up
-// and while the frames are rebuilt.
+// The context has to be checked for every frame while the palettes are cleaned up, while
+// the frames are rebuilt, and twice while the color tables are chosen.
 func TestOptimizeChecksContextPerFrame(t *testing.T) {
 	g := giftest.ByName("full-frames-opaque")
-	checks := 2*len(g.Image) - 1
+	checks := 4*len(g.Image) - 1
 	if err := frames.Optimize(giftest.CancelAfter(checks), g, frames.Config{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("not canceled after %d checks for %d frames: got %v", checks, len(g.Image), err)
 	}

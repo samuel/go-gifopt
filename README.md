@@ -37,7 +37,8 @@ Optimization happens in two independent steps, and each can be used on its own:
 
 - **Frame optimization** rewrites the frames so each one stores only what changed:
   smaller rectangles, transparency where the previous frame already has the right
-  pixels, one shared color palette, and a disposal method per frame.
+  pixels, a shared color table or a small one of its own, and a disposal method per
+  frame.
 - **LZW optimization** compresses the pixel data better than a standard GIF encoder
   by searching for good places to restart the compression dictionary.
 
@@ -111,7 +112,7 @@ level changes what the animation looks like:
 
 | Level | Use | Size compared to `-O 3` | Time |
 | --- | --- | --- | --- |
-| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +2.1% | 230x faster |
+| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +2.2% | 230x faster |
 | `-O 1` | Fast. | +0.9% | 40x faster |
 | `-O 2` | **Balanced, the default.** | +0.2% | 11x faster |
 | `-O 3` | Thorough: the smallest output this encoder produces. | — | — |

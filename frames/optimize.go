@@ -108,11 +108,11 @@ func Scale(g *gif.GIF, multiplier int) {
 }
 
 // Optimize rewrites an animated GIF in place to be smaller without changing what it
-// renders. Duplicate palette entries are merged, a single global palette is used
-// where the colors fit, frames that render identically are collapsed into one with
-// their delays summed where that plays the same, and what is left is rewritten as a chain of deltas: each
-// output frame paints only the pixels that differ from what the frames before it
-// left on the canvas.
+// renders. Duplicate palette entries are merged, frames that render identically are
+// collapsed into one with their delays summed where that plays the same, and what is left
+// is rewritten as a chain of deltas: each output frame paints only the pixels that differ
+// from what the frames before it left on the canvas. Then each frame uses a global color
+// table where its colors fit, or one with only its own colors where that is smaller.
 //
 // Every candidate frame is verified against a rendering of the input before it is
 // accepted. If a difference cannot be expressed, the frames are left as they are
@@ -171,8 +171,6 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	}
 	matchImagePalettes(g.Image, colorTransparent)
 
-	// TODO: maybe move all unused colors to the end of the palette
-
 	// Never shrink the logical screen: any margin around the frames is part of what
 	// the animation shows.
 	w, h := gifcanvas.Size(g)
@@ -193,7 +191,9 @@ func Optimize(ctx context.Context, g *gif.GIF, cfg Config) error {
 	}
 
 	// Last, because the steps above change palettes and drop frames.
-	setGlobalPalette(g)
+	if err := setColorTables(ctx, g, cfg); err != nil {
+		return err
+	}
 	g.BackgroundIndex = paletteIndexOf(g, background)
 	return nil
 }
@@ -316,80 +316,6 @@ func samePalette(ims []*image.Paletted) bool {
 			return false
 		}
 	}
-	return true
-}
-
-// setGlobalPalette sets g.Config.ColorModel to the palette that saves the most bytes as
-// the global color table, or clears it when no two frames can share one.
-func setGlobalPalette(g *gif.GIF) {
-	if samePalette(g.Image) {
-		g.Config.ColorModel = g.Image[0].Palette
-		return
-	}
-
-	var tables []*sharedTable
-	for _, im := range g.Image {
-		if len(im.Palette) > 256 {
-			continue // cannot be encoded
-		}
-		transparent := findTransparentColor(im.Palette)
-		added := false
-		for _, t := range tables {
-			if added = t.add(im.Palette, transparent); added {
-				break
-			}
-		}
-		if !added {
-			t := &sharedTable{}
-			t.add(im.Palette, transparent)
-			tables = append(tables, t)
-		}
-	}
-
-	g.Config.ColorModel = nil
-	best := 0
-	for _, t := range tables {
-		if saved := t.localSize - paddedPaletteLen(len(t.palette)); saved > best {
-			best = saved
-			g.Config.ColorModel = t.palette
-		}
-	}
-}
-
-// sharedTable is a color table that several frames can use in place of their own.
-//
-// A frame's transparent entry is never drawn, so encoders let it differ from the global
-// table. Frames that each made a different entry of one palette transparent can
-// therefore still share that palette.
-type sharedTable struct {
-	palette color.Palette
-	// open marks entries that are transparent in every frame added so far, and so can
-	// still take a color.
-	open [256]bool
-	// localSize is how many entries the added frames' own tables would take in total.
-	localSize int
-}
-
-// add merges pal into the table, or reports false and leaves the table alone when an
-// entry conflicts. transparent is pal's transparent entry, or -1. An encoder accepts a
-// frame whose palette is a prefix of the table.
-func (t *sharedTable) add(pal color.Palette, transparent int) bool {
-	for i, c := range pal[:min(len(pal), len(t.palette))] {
-		if i != transparent && !t.open[i] && !colorEqual(c, t.palette[i]) {
-			return false
-		}
-	}
-	for i, c := range pal {
-		switch {
-		case i >= len(t.palette):
-			t.palette = append(t.palette, c)
-			t.open[i] = i == transparent
-		case t.open[i] && i != transparent:
-			t.palette[i] = c
-			t.open[i] = false
-		}
-	}
-	t.localSize += paddedPaletteLen(len(pal))
 	return true
 }
 
