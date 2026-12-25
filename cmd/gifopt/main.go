@@ -111,8 +111,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 
 	level := flags.Int("O", levelDefault,
 		"optimization level: 0=re-encode only, 1=fast, 2=balanced, 3=thorough. "+
-			"Compared to level 3, output is typically about 0.7% larger at level 2 (11x faster), "+
-			"3% larger at level 1 (45x faster) and 52% larger at level 0. "+
+			"Compared to level 3, output is typically about 0.2% larger at level 2 (11x faster), "+
+			"1% larger at level 1 (40x faster) and 2% larger at level 0. "+
 			"Flags set explicitly override the level")
 
 	// Frame optimization flags
@@ -139,7 +139,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			"but much slower on large frames). Prefer -lzw-alignment-positions, which searches every frame "+
 			"with the same effort")
 	lzwAlignmentPositions := flags.Int("lzw-alignment-positions", defLZW.AlignmentPositions,
-		"number of candidate block starts to search per frame, regardless of frame size (0=library default). "+
+		"number of evenly spaced block starts to search per frame, regardless of frame size (0=library default). "+
 			"Encoding time is roughly proportional to it")
 	lzwMaxDict := flags.Int("lzw-max-dict", defLZW.MaxDictionary,
 		"clear the LZW dictionary when it reaches this size (0=4096, the GIF maximum)")

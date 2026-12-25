@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/gif"
 	"io"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"testing"
@@ -438,28 +439,33 @@ func TestBlockCanEndAnywhere(t *testing.T) {
 					if opts.NonGreedy {
 						enc.prefix = prefixHashes(data)
 					}
+					ends := make([]int, len(data))
+					for i := range ends {
+						ends[i] = i + 1
+					}
 					for _, from := range []int{0, 150} {
 						var scan scanResult
-						enc.encodeBlock(from, 0, nil, true, opts, &scan, 1, 0)
+						enc.encodeBlock(from, 0, nil, true, opts, &scan, ends, 0)
 						if got, want := len(scan.splits), len(data)-from; got != want {
 							t.Fatalf("from %d: %d splits, want one for each of %d positions", from, got, want)
 						}
 						for i, s := range scan.splits {
-							if want := from + i + 1; s.pos != want {
-								t.Fatalf("from %d: split %d is at %d, want %d", from, i, s.pos, want)
+							end := ends[s.end]
+							if want := from + i + 1; end != want {
+								t.Fatalf("from %d: split %d is at %d, want %d", from, i, end, want)
 							}
 							var bs BitStream
-							enc.encodeBlock(from, s.pos-from, &bs, true, opts, nil, 0, 0)
+							enc.encodeBlock(from, end-from, &bs, true, opts, nil, nil, 0)
 							if bs.Len() != s.bits {
-								t.Errorf("block %d:%d takes %d bits, but the scan counted %d", from, s.pos, bs.Len(), s.bits)
+								t.Errorf("block %d:%d takes %d bits, but the scan counted %d", from, end, bs.Len(), s.bits)
 							}
 							r := lzw.NewReader(bytes.NewReader(stripGIFSubBlocks(bs.ToGIFSubBlocks())), lzw.LSB, minCodeSize)
 							decoded, err := io.ReadAll(r)
 							if err != nil {
-								t.Fatalf("block %d:%d: %v", from, s.pos, err)
+								t.Fatalf("block %d:%d: %v", from, end, err)
 							}
-							if !bytes.Equal(decoded, data[from:s.pos]) {
-								t.Fatalf("block %d:%d does not decode to the data", from, s.pos)
+							if !bytes.Equal(decoded, data[from:end]) {
+								t.Fatalf("block %d:%d does not decode to the data", from, end)
 							}
 						}
 					}
@@ -469,29 +475,104 @@ func TestBlockCanEndAnywhere(t *testing.T) {
 	}
 }
 
-// TestScanRecordsAlignedSplits checks that a scan offers every multiple of the alignment,
-// and the end of the data, exactly once.
-func TestScanRecordsAlignedSplits(t *testing.T) {
-	// One color, so tokens grow long enough to cross several multiples at once.
+// TestScanRecordsEveryEnd checks that a scan records every end after its start exactly once.
+func TestScanRecordsEveryEnd(t *testing.T) {
+	// One color, so tokens grow long enough to cross several ends at once.
 	data := make([]byte, 1000)
-	for _, tc := range []struct {
-		alignment int
-		want      []int
-	}{
-		{250, []int{500, 750, 1000}},
-		{300, []int{600, 900, 1000}},
-		{2000, []int{1000}},
+	ends := []int{0, 250, 299, 300, 301, 302, 500, 777, 1000}
+	enc := newLZWEncoder(data, 2, 0)
+	defer enc.release()
+	for from, want := range map[int][]int{
+		0:   {250, 299, 300, 301, 302, 500, 777, 1000},
+		300: {301, 302, 500, 777, 1000},
+		777: {1000},
 	} {
-		enc := newLZWEncoder(data, 2, 0)
 		var scan scanResult
-		enc.encodeBlock(300, 0, nil, true, Options{}, &scan, tc.alignment, 0)
-		enc.release()
+		enc.encodeBlock(from, 0, nil, true, Options{}, &scan, ends, 0)
 		var got []int
 		for _, s := range scan.splits {
-			got = append(got, s.pos)
+			got = append(got, ends[s.end])
 		}
-		if !slices.Equal(got, tc.want) {
-			t.Errorf("alignment %d: splits at %v, want %v", tc.alignment, got, tc.want)
+		if !slices.Equal(got, want) {
+			t.Errorf("from %d: splits at %v, want %v", from, got, want)
+		}
+	}
+}
+
+// fixedResetData returns data that a greedy encoder resetting its dictionary at size
+// entries codes in exactly numCodes codes, most of them for long strings. It also returns
+// where that encoder resets.
+func fixedResetData(minCodeSize, size, numCodes int) (data []byte, resets []int) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	var dict []string
+	var known map[string]bool
+	reset := func() {
+		dict, known = dict[:0], map[string]bool{}
+		for i := range 1 << minCodeSize {
+			dict = append(dict, string([]byte{byte(i)}))
+		}
+	}
+	reset()
+	prev := ""
+	for range numCodes {
+		if prev != "" && len(dict)+2 == size-1 {
+			// The last code before a reset adds no entry that is ever used.
+			resets = append(resets, len(data))
+			reset()
+			prev = ""
+		}
+		// The greedy match must stop at the end of prev, so prev and the byte after it
+		// must not be a dictionary string yet.
+		next := dict[rng.IntN(len(dict))]
+		for known[prev+next[:1]] {
+			next = dict[rng.IntN(len(dict))]
+		}
+		if prev != "" {
+			dict = append(dict, prev+next[:1])
+			known[prev+next[:1]] = true
+		}
+		data = append(data, next...)
+		prev = next
+	}
+	return data, resets
+}
+
+// TestFindsFixedResets checks that data made for an encoder with a fixed reset takes no
+// more than that encoder needs, even when hardly any other block starts are searched.
+func TestFindsFixedResets(t *testing.T) {
+	const minCodeSize = 7
+	for _, size := range resetSizes {
+		data, resets := fixedResetData(minCodeSize, size, 20000)
+		if len(resets) != 5 {
+			t.Fatalf("size %d: %d resets, want 5", size, len(resets))
+		}
+		enc := newLZWEncoder(data, minCodeSize, 0)
+		if got := enc.appendResets(t.Context(), nil, size); !slices.Equal(got, resets) {
+			t.Errorf("size %d: resets at %v, want %v", size, got, resets)
+		}
+		// The cost of the fixed resets, from blocks that end exactly there.
+		var fixed BitStream
+		from := 0
+		for _, end := range append(resets, len(data)) {
+			enc.encodeBlock(from, end-from, &fixed, end == len(data), Options{}, nil, nil, 0)
+			from = end
+		}
+		enc.release()
+
+		for _, positions := range []int{1, 16, 128} {
+			opts := DefaultOptions()
+			opts.AlignmentPositions = positions
+			out, err := Encode(t.Context(), data, minCodeSize, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The fixed resets do not include the clear code that starts the data.
+			if got, want := len(stripGIFSubBlocks(out)), (fixed.Len()+minCodeSize+1+7)/8; got > want {
+				t.Errorf("size %d, %d positions: %d bytes, but fixed resets take %d", size, positions, got, want)
+			}
+			if !bytes.Equal(roundTrip(t, data, minCodeSize, opts), data) {
+				t.Errorf("size %d, %d positions: round-trip mismatch", size, positions)
+			}
 		}
 	}
 }
@@ -657,7 +738,8 @@ func TestWorkersMatchSequential(t *testing.T) {
 	for i := range noisy {
 		noisy[i] = byte((i*7 + i/13 + i*i/97) % 64)
 	}
-	inputs := map[string][]byte{"periodic": periodic, "noisy": noisy}
+	fixedResets, _ := fixedResetData(6, maxDictionary, 9000)
+	inputs := map[string][]byte{"periodic": periodic, "noisy": noisy, "fixed-resets": fixedResets}
 
 	small := DefaultOptions()
 	small.MaxDictionary = 300

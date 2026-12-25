@@ -76,12 +76,16 @@ func BenchmarkEncodeBlock(b *testing.B) {
 	opts.NonGreedy = true
 
 	enc := newLZWEncoder(data, minCodeSize, 4095)
+	ends := make([]int, len(data))
+	for i := range ends {
+		ends[i] = i + 1
+	}
 	var scan scanResult
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		enc.encodeBlock(0, 0, nil, true, opts, &scan, 1, 0)
+		enc.encodeBlock(0, 0, nil, true, opts, &scan, ends, 0)
 	}
 }
 

@@ -1,11 +1,14 @@
 package lzwopt
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
-// split is a place a swept block could end: the block from the swept position to pos
-// costs bits, terminator included.
+// split is a place a swept block could end: the block from the swept position to the one
+// at index end costs bits, terminator included.
 type split struct {
-	pos       int
+	end       int
 	bits      int
 	tokens    int
 	nongreedy int
@@ -29,34 +32,31 @@ func (r *scanResult) covers(limit int) bool {
 	return r.reachedEnd || max(r.splits[0].tokens, limit) <= r.tokens
 }
 
+// bestBlock is the cheapest block found from a swept position. end is the index of the
+// position it ends at, and totalBits what it and every block after it cost.
 type bestBlock struct {
-	length    int
-	bits      int
+	end       int
 	totalBits int64
 	tokens    int
 	nongreedy int
 }
 
-// resolve updates best for the block scanned from from, considering the splits a scan
-// bounded at limit tokens would have recorded.
-func resolve(best []bestBlock, from, alignment int, r *scanResult, limit int) {
-	fromIdx := from / alignment
+// resolve updates best for the block scanned from the position at index from, considering
+// the splits a scan bounded at limit tokens would have recorded.
+func resolve(best []bestBlock, from int, r *scanResult, limit int) {
 	last := max(r.splits[0].tokens, limit)
 	for _, s := range r.splits {
 		if s.tokens > last {
 			break
 		}
 		// Every block after this one has been resolved already, since the sweep runs
-		// right to left. At the end of the data, nextIdx is past the last swept
-		// position, whose zero entry is the base case.
-		nextIdx := (s.pos + alignment - 1) / alignment
+		// right to left. The entry for the end of the data is zero, the base case.
 		// Only bits are counted: sub-block length bytes depend only on the total bits,
 		// so they cannot change which split wins.
-		cost := int64(s.bits) + best[nextIdx].totalBits
-		if best[fromIdx].totalBits == 0 || cost < best[fromIdx].totalBits {
-			best[fromIdx] = bestBlock{
-				length:    s.pos - from,
-				bits:      s.bits,
+		cost := int64(s.bits) + best[s.end].totalBits
+		if best[from].totalBits == 0 || cost < best[from].totalBits {
+			best[from] = bestBlock{
+				end:       s.end,
 				totalBits: cost,
 				tokens:    s.tokens,
 				nongreedy: s.nongreedy,
@@ -109,6 +109,35 @@ type sweepJob struct {
 	borrowed bool
 }
 
+// resetSizes are the dictionary sizes at which common encoders start over. A lossy encoder
+// changes pixels to match its own dictionary, and most of those matches are lost unless
+// the dictionary is reset at exactly the same places, which are rarely multiples of the
+// alignment.
+var resetSizes = [...]int{maxDictionary - 2, maxDictionary}
+
+// sweepPositions returns the positions the sweep considers, in order: every multiple of
+// alignment, every place a greedy encoder resetting at one of resetSizes would start over,
+// and the end of the data, where a block can end but not start. If ctx is done, some may
+// be missing.
+func (e *lzwEncoder) sweepPositions(ctx context.Context, alignment int) []int {
+	n := len(e.data)
+	positions := make([]int, 0, n/alignment+2)
+	for pos := 0; pos < n; pos += alignment {
+		positions = append(positions, pos)
+	}
+	// Every position is there already when alignment is 1.
+	if alignment > 1 {
+		for _, size := range resetSizes {
+			if size <= e.maxDict {
+				positions = e.appendResets(ctx, positions, size)
+			}
+		}
+	}
+	positions = append(positions, n)
+	slices.Sort(positions)
+	return slices.Compact(positions)
+}
+
 // optimizeAndMerge runs the right-to-left DP sweep to find the optimal split points,
 // then encodes the data in one forward pass. The sweep borrows idle workers from w
 // when it is non-nil. It checks ctx before each block of the sweep, and no borrowed
@@ -118,16 +147,10 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 
 	alignment := resolveAlignment(opts.Alignment, opts.AlignmentPositions, n)
 
-	best := make([]bestBlock, n/alignment+2)
-
-	startPos := (n / alignment) * alignment
-	if startPos == n {
-		startPos -= alignment
-	}
-	if startPos < 0 {
-		startPos = 0
-	}
-	positions := startPos/alignment + 1
+	positions := e.sweepPositions(ctx, alignment)
+	best := make([]bestBlock, len(positions))
+	// starts is how many of the positions a block can start at.
+	starts := len(positions) - 1
 
 	sweepOpts := opts
 	sweepOpts.StartWithClearCode = false
@@ -145,15 +168,15 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 	if opts.SmartGreedy && opts.NonGreedy {
 		sweeps = 2
 	}
-	// Job k scans the block at position k%positions, counted from the right, in sweep
-	// k/positions. The second sweep is pure greedy, and overwrites best[i] where greedy
+	// Job k scans the block at position k%starts, counted from the right, in sweep
+	// k/starts. The second sweep is pure greedy, and overwrites best[i] where greedy
 	// wins: non-greedy matching can pollute the dictionary with duplicate entries and
 	// come out larger.
-	total := sweeps * positions
-	jobPos := func(k int) int { return startPos - (k%positions)*alignment }
+	total := sweeps * starts
+	jobStart := func(k int) int { return starts - 1 - k%starts }
 	jobOpts := func(k int) Options {
 		o := sweepOpts
-		o.NonGreedy = opts.NonGreedy && k/positions == 0
+		o.NonGreedy = opts.NonGreedy && k/starts == 0
 		return o
 	}
 
@@ -171,11 +194,11 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 	borrow := func(k, limit int) {
 		j := &jobs[k%len(jobs)]
 		j.borrowed = true
-		pos, o := jobPos(k), jobOpts(k)
+		pos, o := positions[jobStart(k)], jobOpts(k)
 		go func() {
 			b := newLZWEncoder(e.data, e.minCodeSize, e.maxDict)
 			b.prefix = e.prefix
-			b.encodeBlock(pos, 0, nil, true, o, &j.result, alignment, limit)
+			b.encodeBlock(pos, 0, nil, true, o, &j.result, positions, limit)
 			b.release()
 			w.release()
 			j.done <- struct{}{}
@@ -194,7 +217,8 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 			}
 			return nil, err
 		}
-		pos := jobPos(k)
+		start := jobStart(k)
+		pos := positions[start]
 		started = max(started, k+1)
 		if w != nil {
 			// The slot the last job handed out reuses was resolved before this one.
@@ -210,15 +234,15 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 			r = &j.result
 		}
 		if r == &inline || !r.covers(tokenLimit) {
-			e.encodeBlock(pos, 0, nil, true, jobOpts(k), &inline, alignment, tokenLimit)
+			e.encodeBlock(pos, 0, nil, true, jobOpts(k), &inline, positions, tokenLimit)
 			r = &inline
 		}
-		resolve(best, pos, alignment, r, tokenLimit)
-		tokenLimit = max(tokenLimit, 2*best[pos/alignment].tokens)
+		resolve(best, start, r, tokenLimit)
+		tokenLimit = max(tokenLimit, 2*best[start].tokens)
 		if opts.Progress != nil {
 			// Spread across all sweeps so progress only increases and reaches the
 			// total after the last one.
-			sweep := k / positions
+			sweep := k / starts
 			opts.Progress((sweep*n+(n-pos))/sweeps, n)
 		}
 	}
@@ -234,22 +258,17 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 	blockOpts := opts
 	blockOpts.StartWithClearCode = false
 
-	pos := 0
-	for pos < n {
-		idx := pos / alignment
-		length := best[idx].length
-		if length <= 0 {
-			length = n - pos
-		}
-		isFinal := pos+length >= n
+	for i := 0; i < starts; i = best[i].end {
+		pos := positions[i]
+		length := positions[best[i].end] - pos
+		isFinal := best[i].end == starts
 		// Where the sweep chose greedy for this block (nongreedy == 0), encode it
 		// greedily so it matches the DP's cost estimate.
 		encOpts := blockOpts
-		if opts.SmartGreedy && opts.NonGreedy && best[idx].nongreedy == 0 {
+		if opts.SmartGreedy && opts.NonGreedy && best[i].nongreedy == 0 {
 			encOpts.NonGreedy = false
 		}
-		e.encodeBlock(pos, length, bs, isFinal, encOpts, nil, 0, 0)
-		pos += length
+		e.encodeBlock(pos, length, bs, isFinal, encOpts, nil, nil, 0)
 	}
 
 	return bs, nil

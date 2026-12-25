@@ -12,15 +12,16 @@ import (
 // Options controls the optimizer.
 type Options struct {
 	// Alignment is the search granularity in bytes: the DP considers a block boundary
-	// every Alignment bytes, so 1 searches every byte and larger values trade
-	// compression for speed. 0 or negative derives it from AlignmentPositions.
+	// every Alignment bytes, and wherever an encoder with a fixed reset would have
+	// one. 1 searches every byte, and larger values trade compression for speed. 0
+	// or negative derives it from AlignmentPositions.
 	//
 	// Prefer AlignmentPositions: a fixed granularity searches frames of different
 	// sizes with different effort.
 	Alignment int
-	// AlignmentPositions is roughly how many candidate block starts the sweep considers
-	// per frame, whatever the frame size; 0 means the package default. Encoding time is
-	// directly proportional to it.
+	// AlignmentPositions is roughly how many evenly spaced block starts the sweep
+	// considers per frame, whatever the frame size; 0 means the package default.
+	// Encoding time is roughly proportional to it.
 	AlignmentPositions int
 	// MaxDictionary forces a clear before the dictionary reaches this size
 	// (0 = the GIF maximum of 4096). Must be in [(1<<minCodeSize)+2, 4096] when set.
@@ -35,10 +36,10 @@ type Options struct {
 	SplitRuns bool
 	// SmartGreedy runs an additional greedy DP sweep after the non-greedy one, keeping
 	// the better result per block start. It only applies with NonGreedy, and should
-	// stay on with it: it costs 30% of the encoding time for 0.2% in size, and
+	// stay on with it: it costs 30% of the encoding time for 0.3% in size, and
 	// prevents non-greedy matching from compressing worse than plain greedy. To go
 	// faster, turn NonGreedy off instead, which is three times cheaper than the pair
-	// and costs about 0.8% in size.
+	// and costs about 0.3% in size.
 	SmartGreedy bool
 	// StartWithClearCode prepends an initial clear code (required by most decoders, default true).
 	StartWithClearCode bool
@@ -63,9 +64,9 @@ func DefaultOptions() Options {
 // autoAlignmentPositions is the default for Options.AlignmentPositions. Frames no
 // larger than this are searched at every byte.
 //
-// It is the knee of the measured curve: over the corpus it comes within 0.65% of
-// searching 2048 positions for 13x less time, and the size saved per extra second of
-// encoding falls threefold from 64 to 128 positions to 128 to 256, and keeps falling.
+// It is the knee of the measured curve: over the corpus it comes within 0.24% of
+// searching 2048 positions for 14x less time, and the size saved per extra second of
+// encoding falls nearly threefold from 64 to 128 positions to 128 to 256, and keeps falling.
 const autoAlignmentPositions = 128
 
 // resolveAlignment returns the search granularity for n bytes of input, expanding a
@@ -119,7 +120,7 @@ func (w *Workers) Encode(ctx context.Context, data []byte, minCodeSize int, opts
 	defer enc.release()
 	if len(data) == 0 {
 		var bs BitStream
-		enc.encodeBlock(0, 0, &bs, true, opts, nil, 0, 0)
+		enc.encodeBlock(0, 0, &bs, true, opts, nil, nil, 0)
 		return bs.ToGIFSubBlocks(), nil
 	}
 	if opts.NonGreedy {

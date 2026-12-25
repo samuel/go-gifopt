@@ -23,8 +23,8 @@ import (
 //
 // What varies is how many candidate block starts the LZW search sweeps per frame, and
 // whether it uses non-greedy matching. Measured over the corpus against
-// LevelThorough: LevelBalanced costs 0.65% for 11x less time, and LevelFast costs 2.9%
-// for 45x less, from 0.6% to 39% per file.
+// LevelThorough: LevelBalanced costs 0.24% for 11x less time, and LevelFast costs 0.94%
+// for 40x less, and at most 1.6% on any file.
 type Level int
 
 const (
@@ -101,7 +101,7 @@ func (o Options) EncoderOptions() (gifenc.Options, error) {
 
 // withSearch returns opts with the given search breadth, turning NonGreedy and
 // SmartGreedy on or off together: non-greedy alone can compress worse than plain
-// greedy, and turning the pair off is three times faster for about 0.8% in size.
+// greedy, and turning the pair off is three times faster for about 0.3% in size.
 func withSearch(opts gifenc.LZWOptions, positions int, nonGreedy bool) gifenc.LZWOptions {
 	opts.AlignmentPositions = positions
 	opts.NonGreedy = nonGreedy

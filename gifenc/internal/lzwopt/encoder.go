@@ -1,6 +1,10 @@
 package lzwopt
 
-import "sync"
+import (
+	"context"
+	"slices"
+	"sync"
+)
 
 const (
 	// maxCodeSize is the widest LZW code a GIF may contain. Codes are never wider
@@ -247,10 +251,11 @@ func isRun(b []byte) bool {
 // non-nil; otherwise only their cost is counted. isFinal terminates the block with EOS
 // rather than a clear code.
 //
-// When scan is non-nil, the block is a DP sweep candidate: every multiple of alignment it
-// reaches, and the end of the data, is recorded in scan as a place the block could end.
-// Ending there cuts the last token short if need be, which costs the same bits, because
-// every prefix of a dictionary string is in the dictionary too. alignment must then be > 0.
+// When scan is non-nil, the block is a DP sweep candidate: every position in ends it
+// reaches is recorded in scan as a place the block could end. ends must be sorted, and its
+// last position the end of the data. Ending there cuts the last token short if need be,
+// which costs the same bits, because every prefix of a dictionary string is in the
+// dictionary too.
 //
 // Tokens are chosen by looking past the end of the block, so that a block takes exactly as
 // many bits as the scan that chose its end counted.
@@ -259,7 +264,7 @@ func isRun(b []byte) bool {
 // the data. The scan never stops before one split has been recorded, so every swept
 // position gets a usable entry. It is ignored when scan is nil, because a block being
 // emitted has to cover exactly the length it was asked for.
-func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, opts Options, scan *scanResult, alignment, maxTokens int) {
+func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, opts Options, scan *scanResult, ends []int, maxTokens int) {
 	e.initDictionary()
 
 	n := len(e.data)
@@ -268,17 +273,14 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 		end = n
 	}
 
-	if alignment <= 0 {
-		alignment = 1
-	}
-	// boundary is the first multiple of alignment not yet recorded as a split.
-	boundary := (from/alignment + 1) * alignment
-
 	codeSize := e.minCodeSize + 1
 	numBits := 0
 	numTokens := 0
 	numNongreedy := 0
+	// nextEnd is the index in ends of the first position not yet recorded as a split.
+	nextEnd := 0
 	if scan != nil {
+		nextEnd, _ = slices.BinarySearch(ends, from+1)
 		scan.splits = scan.splits[:0]
 		scan.reachedEnd = false
 	}
@@ -423,13 +425,8 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 		// matches the post-increment value.
 		if scan != nil {
 			s := split{bits: numBits + codeSize, tokens: numTokens, nongreedy: numNongreedy}
-			tokenEnd := pos + matchLen
-			for ; boundary <= tokenEnd; boundary += alignment {
-				s.pos = boundary
-				scan.splits = append(scan.splits, s)
-			}
-			if tokenEnd == n && n%alignment != 0 {
-				s.pos = n
+			for ; nextEnd < len(ends) && ends[nextEnd] <= pos+matchLen; nextEnd++ {
+				s.end = nextEnd
 				scan.splits = append(scan.splits, s)
 			}
 		}
@@ -452,4 +449,26 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 			bs.AppendCode(uint(e.clearCode), codeSize)
 		}
 	}
+}
+
+// appendResets appends to dst the positions where a greedy encoder would reset its
+// dictionary if it did so whenever the dictionary reached size entries. size must leave
+// room for at least one entry. It stops early if ctx is done.
+func (e *lzwEncoder) appendResets(ctx context.Context, dst []int, size int) []int {
+	n := len(e.data)
+	for pos := 0; ctx.Err() == nil; {
+		e.initDictionary()
+		for ; e.dictSize < size; e.dictSize++ {
+			length, code := e.matchAt(pos, n-pos)
+			pos += length
+			if pos == n {
+				return dst
+			}
+			i := e.slot(code, e.data[pos])
+			e.trie.dict[i] = uint16(e.dictSize)
+			e.trie.used = append(e.trie.used, i)
+		}
+		dst = append(dst, pos)
+	}
+	return dst
 }
