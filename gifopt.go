@@ -10,11 +10,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"image/gif"
 	"io"
 
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giflimit"
 )
@@ -42,10 +44,12 @@ const (
 type Options struct {
 	Level Level
 
-	// LossyMaxColors, LossyDropFrames, LossyColorTolerance, LossyTransparencyTolerance and
-	// LossyForceTransparentColor are the only settings that change what a viewer sees.
-	// They are off by default and never part of a Level; see frames.Config for what each
-	// permits.
+	// The settings whose names begin with Lossy are the only ones that change what a viewer
+	// sees. They are off by default and never part of a Level; see frames.Config for what
+	// each permits.
+	LossyCrop                  image.Rectangle
+	LossyMaxWidth              int
+	LossyMaxHeight             int
 	LossyMaxColors             int
 	LossyDropFrames            int
 	LossyColorTolerance        int
@@ -75,6 +79,9 @@ var ErrTooManyPixels = giflimit.ErrTooManyPixels
 // FramesConfig returns the frame optimization settings Optimize uses.
 func (o Options) FramesConfig() frames.Config {
 	return frames.Config{
+		LossyCrop:                  o.LossyCrop,
+		LossyMaxWidth:              o.LossyMaxWidth,
+		LossyMaxHeight:             o.LossyMaxHeight,
 		LossyMaxColors:             o.LossyMaxColors,
 		LossyDropFrames:            o.LossyDropFrames,
 		LossyColorTolerance:        o.LossyColorTolerance,
@@ -117,8 +124,8 @@ func withSearch(opts gifenc.LZWOptions, positions int, nonGreedy bool) gifenc.LZ
 }
 
 // Optimize decodes a GIF from r and writes a smaller one that renders the same to w.
-// If the result would not be smaller, it writes the input unchanged. A nil opts uses the
-// defaults.
+// If the result would not be smaller, it writes the input unchanged, unless the Lossy settings
+// changed the width or height. A nil opts uses the defaults.
 //
 // It reads r to the end and holds both files in memory.
 //
@@ -137,12 +144,13 @@ func Optimize(ctx context.Context, w io.Writer, r io.Reader, opts *Options) erro
 	if err != nil {
 		return fmt.Errorf("gifopt: decoding: %w", err)
 	}
+	width, height := gifcanvas.Size(g)
 	var out bytes.Buffer
 	if err := OptimizeGIF(ctx, &out, g, opts); err != nil {
 		return err
 	}
 	result := out.Bytes()
-	if len(result) >= len(in) {
+	if w, h := gifcanvas.Size(g); w == width && h == height && len(result) >= len(in) {
 		result = in
 	}
 	_, err = w.Write(result)

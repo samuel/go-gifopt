@@ -21,7 +21,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-settings", "O0,O1,O2,p8,g8,n8", "-lossy-color-tolerance", "9", "-lossy-max-colors", "3", "-lossy-drop-frames", "2", path, path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-settings", "O0,O1,O2,p8,g8,n8", "-lossy-color-tolerance", "9", "-lossy-max-colors", "3", "-lossy-max-width", "13", "-lossy-max-height", "11", "-lossy-drop-frames", "2", path, path}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code %d: %s", code, stderr.String())
 	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")

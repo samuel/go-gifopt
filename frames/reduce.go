@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"iter"
 	"math"
 	"slices"
 
@@ -41,17 +42,17 @@ func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
 		return errColorLimit(n)
 	}
 
-	colors, err := shownColors(ctx, g)
+	counts, err := shownColors(ctx, gifcanvas.Frames(g, visibleBounds(g)))
 	if err != nil {
 		return err
 	}
 	if len(g.Image) > 1 || usesTransparency(g.Image) {
 		n--
 	}
-	if len(colors) <= n {
+	if len(counts) <= n {
 		return nil
 	}
-	chosen, err := chooseColors(ctx, colors, n)
+	chosen, err := chooseColors(ctx, weighColors(counts), n)
 	if err != nil {
 		return err
 	}
@@ -92,6 +93,20 @@ func (r replacementColors) get(c color.RGBA, chosen [][3]int32) color.RGBA {
 	return replacement
 }
 
+// apply replaces the colors of c.
+func (r replacementColors) apply(c *gifcanvas.Canvas, chosen [][3]int32) {
+	var last, replacement color.RGBA
+	for pix := c.Pix; len(pix) >= 4; pix = pix[4:] {
+		if pix[3] == 0 {
+			continue
+		}
+		if v := (color.RGBA{R: pix[0], G: pix[1], B: pix[2], A: pix[3]}); v != last {
+			last, replacement = v, r.get(v, chosen)
+		}
+		pix[0], pix[1], pix[2], pix[3] = replacement.R, replacement.G, replacement.B, replacement.A
+	}
+}
+
 func errColorLimit(n int) error {
 	return fmt.Errorf("frames: cannot reduce to %d colors, want %d to %d", n, minReducedColors, maxColors)
 }
@@ -119,9 +134,9 @@ type weightedColor struct {
 	weight int64
 }
 
-// shownColors returns every color g shows, in a fixed order. Pixels are counted in what is
-// rendered, so a still background counts in every frame, whether or not it is stored in each.
-func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
+// shownColors returns how many pixels show each color, keyed by 0xRRGGBB, over all canvases of an
+// animation. A still background counts in every frame.
+func shownColors(ctx context.Context, canvases iter.Seq2[int, *gifcanvas.Canvas]) (map[uint32]int64, error) {
 	const cacheBits = 12
 	// Counts are gathered in a small cache, because adding every pixel to the map is slow.
 	var cache [1 << cacheBits]struct {
@@ -129,7 +144,7 @@ func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 		count int64
 	}
 	counts := make(map[uint32]int64)
-	for _, canvas := range gifcanvas.Frames(g, visibleBounds(g)) {
+	for _, canvas := range canvases {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -154,7 +169,7 @@ func shownColors(ctx context.Context, g *gif.GIF) ([]weightedColor, error) {
 		}
 	}
 
-	return weighColors(counts), nil
+	return counts, nil
 }
 
 // weighColors returns the colors with the given counts, keyed by 0xRRGGBB, in a fixed order.

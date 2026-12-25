@@ -153,6 +153,28 @@ func TestOptimizeNeverGrows(t *testing.T) {
 	}
 }
 
+// The input can't take the place of a result that has to have another size.
+func TestOptimizeResizesEvenIfLarger(t *testing.T) {
+	var in bytes.Buffer
+	if err := gif.EncodeAll(&in, giftest.Stripes()); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := gifopt.Optimize(t.Context(), &out, bytes.NewReader(in.Bytes()), &gifopt.Options{LossyMaxWidth: 190}); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() <= in.Len() {
+		t.Fatalf("the result has %d bytes and the input %d, so this tests nothing", out.Len(), in.Len())
+	}
+	cfg, err := gif.DecodeConfig(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != 190 || cfg.Height != 190 {
+		t.Errorf("the result is %dx%d, want 190x190", cfg.Width, cfg.Height)
+	}
+}
+
 func TestOptimizeKeepsSharedColorTable(t *testing.T) {
 	for _, f := range giftest.Fixtures() {
 		if f.Name != "one-frame-with-own-palette" {

@@ -103,6 +103,18 @@ func Noise() *gif.GIF {
 	return g
 }
 
+// Stripes returns a one-frame, 200 pixels wide GIF that gets larger if it is scaled down a little.
+func Stripes() *gif.GIF {
+	pal := basePalette()[:2]
+	im := image.NewPaletted(image.Rect(0, 0, 200, 200), pal)
+	for i := range im.Pix {
+		im.Pix[i] = byte(i % 200 / 4 % 2)
+	}
+	g := animation([]*image.Paletted{im}, []int{0}, nil, pal)
+	g.Config.Width, g.Config.Height = 200, 200
+	return g
+}
+
 // ByName returns the GIF of the fixture with the given name, and panics if there is none.
 func ByName(name string) *gif.GIF {
 	for _, f := range Fixtures() {

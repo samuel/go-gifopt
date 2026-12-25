@@ -84,6 +84,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"comma-separated settings: O0 to O3 for a gifopt level, or a letter and a number of block starts "+
 			"to search: p for the default matching, g for greedy, n for non-greedy without the greedy sweep")
 	var cfg frames.Config
+	flags.IntVar(&cfg.LossyMaxWidth, "lossy-max-width", 0, "see gifopt; not used by O0")
+	flags.IntVar(&cfg.LossyMaxHeight, "lossy-max-height", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyMaxColors, "lossy-max-colors", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyDropFrames, "lossy-drop-frames", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyColorTolerance, "lossy-color-tolerance", 0, "see gifopt; not used by O0")

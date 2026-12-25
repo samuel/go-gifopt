@@ -8,8 +8,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"image/gif"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
 )
 
@@ -100,6 +103,34 @@ type options struct {
 	output string // empty means a name derived from each input
 }
 
+// cropFlag is a flag.Value for a part of the screen, written as X,Y+WxH.
+type cropFlag image.Rectangle
+
+func (c *cropFlag) String() string {
+	r := image.Rectangle(*c)
+	if r == (image.Rectangle{}) {
+		return ""
+	}
+	return fmt.Sprintf("%d,%d+%dx%d", r.Min.X, r.Min.Y, r.Dx(), r.Dy())
+}
+
+func (c *cropFlag) Set(s string) error {
+	var x, y, w, h int
+	// The rest catches anything after the height.
+	var rest string
+	if n, _ := fmt.Sscanf(s, "%d,%d+%dx%d%s", &x, &y, &w, &h, &rest); n != 4 {
+		return errors.New("want X,Y+WxH, such as 10,20+300x200")
+	}
+	if x < 0 || y < 0 || w <= 0 || h <= 0 || x > maxCoordinate || y > maxCoordinate || w > maxCoordinate || h > maxCoordinate {
+		return fmt.Errorf("want X and Y from 0 and W and H from 1, up to %d", maxCoordinate)
+	}
+	*c = cropFlag(image.Rect(x, y, x+w, y+h))
+	return nil
+}
+
+// maxCoordinate is the largest width or height of a GIF.
+const maxCoordinate = math.MaxUint16
+
 // parseArgs returns nil options and an exit code if there is nothing to run, after
 // writing the reason to stderr.
 func parseArgs(args []string, stderr io.Writer) (*options, int) {
@@ -124,6 +155,14 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"don't try clearing or undoing the previous frame (DisposalBackground, DisposalPrevious) to save space; clears the animation needs are still used")
 	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
 		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
+	var lossyCrop cropFlag
+	flags.Var(&lossyCrop, "lossy-crop",
+		"LOSSY: keep only the part of the screen given as `X,Y+WxH`, such as 10,20+300x200. "+
+			"What reaches past the edges is ignored")
+	lossyMaxWidth := flags.Int("lossy-max-width", 0,
+		"LOSSY: scale down to at most this width, keeping the proportions (0=off). Applies after -lossy-crop")
+	lossyMaxHeight := flags.Int("lossy-max-height", 0,
+		"LOSSY: scale down to at most this height, keeping the proportions (0=off). Applies after -lossy-crop")
 	lossyMaxColors := flags.Int("lossy-max-colors", 0,
 		"LOSSY: reduce the whole animation to at most this many colors, 2 to 256, counting transparency as one (0=off). "+
 			"128 is hard to notice on most GIFs, 32 shows bands in smooth areas. Works with the tolerances")
@@ -172,7 +211,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
 			"(with a tolerance, on any pixel off by more than that). "+
-			"With -lossy-max-colors or -lossy-drop-frames, the result is compared to the input after that step")
+			"The result is compared to the input after -lossy-crop, -lossy-max-width, -lossy-max-height, "+
+			"-lossy-max-colors and -lossy-drop-frames, so it does not check what those do")
 
 	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
@@ -181,7 +221,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		printf("Makes GIFs smaller without changing how they look, by optimizing frames\n")
 		printf("and LZW compression.\n\n")
 		printf("Start with -O. All levels are lossless. Only the -lossy-* flags change what\n")
-		printf("a viewer sees, and they work with any level.\n\n")
+		printf("a viewer sees, and they work with levels 1 to 3.\n\n")
 		printf("Options:\n")
 		flags.PrintDefaults()
 	}
@@ -221,6 +261,12 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.DisableDisposalSelection = *disableDisposalSelection
 		case "lossy-force-transparent":
 			animCfg.LossyForceTransparentColor = *lossyForceTransparent
+		case "lossy-crop":
+			animCfg.LossyCrop = image.Rectangle(lossyCrop)
+		case "lossy-max-width":
+			animCfg.LossyMaxWidth = *lossyMaxWidth
+		case "lossy-max-height":
+			animCfg.LossyMaxHeight = *lossyMaxHeight
 		case "lossy-max-colors":
 			animCfg.LossyMaxColors = *lossyMaxColors
 		case "lossy-drop-frames":
@@ -301,12 +347,19 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		}
 	}
 
+	width, height := gifcanvas.Size(g)
 	against := ""
 	if cfg.verify && cfg.optimizeFrames {
 		if err := frames.Reference(ctx, reference, cfg.frames); err != nil {
 			return err
 		}
 		var steps []string
+		if r := cropFlag(cfg.frames.LossyCrop); r != (cropFlag{}) {
+			steps = append(steps, "cropped to "+r.String())
+		}
+		if cfg.frames.LossyMaxWidth != 0 || cfg.frames.LossyMaxHeight != 0 {
+			steps = append(steps, fmt.Sprintf("scaled to %dx%d", reference.Config.Width, reference.Config.Height))
+		}
 		if n := cfg.frames.LossyMaxColors; n != 0 {
 			steps = append(steps, fmt.Sprintf("reduced to %d colors", n))
 		}
@@ -343,6 +396,9 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 			printf("      Frames: %d → %d (%d dropped%s)\n", framesBefore, framesAfter, dropped, reason)
 		} else {
 			printf("      Frames: %d (none redundant)\n", framesAfter)
+		}
+		if resized(g, width, height) {
+			printf("      Screen: %dx%d → %dx%d\n", width, height, g.Config.Width, g.Config.Height)
 		}
 	}
 
@@ -440,7 +496,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 	}
 
 	result := outBuf.Bytes()
-	if len(result) >= originalSize {
+	if len(result) >= originalSize && !resized(g, width, height) {
 		result = inputData
 		printf("  Kept the input file, because the result is not smaller\n")
 	}
@@ -456,6 +512,12 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		printf("Output: %s\n\n", outPath)
 	}
 	return nil
+}
+
+// resized reports whether g's screen is not width x height. The input can't take its place then.
+func resized(g *gif.GIF, width, height int) bool {
+	w, h := gifcanvas.Size(g)
+	return w != width || h != height
 }
 
 // stdlibSize returns the size of g when written by image/gif, the baseline for

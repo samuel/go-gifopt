@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"image"
 	"image/gif"
 	"io"
 	"io/fs"
@@ -90,6 +91,9 @@ var allFlags = []struct {
 	{"disable-transparency", []string{"-disable-transparency"}, func(o *options) { o.frames.DisableTransparencyBetweenFrames = true }},
 	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
 	{"lossy-force-transparent", []string{"-lossy-force-transparent"}, func(o *options) { o.frames.LossyForceTransparentColor = true }},
+	{"lossy-crop", []string{"-lossy-crop", "10,20+30x40"}, func(o *options) { o.frames.LossyCrop = image.Rect(10, 20, 40, 60) }},
+	{"lossy-max-width", []string{"-lossy-max-width", "320"}, func(o *options) { o.frames.LossyMaxWidth = 320 }},
+	{"lossy-max-height", []string{"-lossy-max-height", "240"}, func(o *options) { o.frames.LossyMaxHeight = 240 }},
 	{"lossy-max-colors", []string{"-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyMaxColors = 64 }},
 	{"lossy-drop-frames", []string{"-lossy-drop-frames", "3"}, func(o *options) { o.frames.LossyDropFrames = 3 }},
 	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
@@ -257,6 +261,39 @@ func TestRunKeepsSmallerInput(t *testing.T) {
 }
 
 // A file that fails must not stop the ones after it.
+func TestRunResizesEvenIfLarger(t *testing.T) {
+	in, data := save(t, giftest.Stripes())
+	out := filepath.Join(t.TempDir(), "out.gif")
+	runCommand(t, 0, "-verify", "-lossy-max-width", "190", "-o", out, in)
+	got := read(t, out)
+	if len(got) <= len(data) {
+		t.Fatalf("the result has %d bytes and the input %d, so this tests nothing", len(got), len(data))
+	}
+	cfg, err := gif.DecodeConfig(bytes.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != 190 || cfg.Height != 190 {
+		t.Errorf("the result is %dx%d, want 190x190", cfg.Width, cfg.Height)
+	}
+}
+
+func TestCropFlag(t *testing.T) {
+	for _, s := range []string{
+		"", "10", "10,20", "10,20+30", "10,20+30x", "10,20+30x40x", "10,20+30x40 5", "10,20-30x40",
+		"-1,0+5x5", "0,0+0x5", "0,0+5x-5", "0,0+70000x5", "99999999999999999999,0+5x5",
+	} {
+		var c cropFlag
+		if err := c.Set(s); err == nil {
+			t.Errorf("%q was accepted as %v", s, &c)
+		}
+	}
+	var c cropFlag
+	if err := c.Set("10,20+30x40"); err != nil || c.String() != "10,20+30x40" {
+		t.Errorf("got %v, %v", &c, err)
+	}
+}
+
 func TestRunContinuesAfterError(t *testing.T) {
 	first, _ := save(t, giftest.ByName("full-frames-opaque"))
 	last, _ := save(t, giftest.ByName("full-frames-opaque"))
@@ -280,6 +317,8 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 	}{
 		{"verify", []string{"-verify", "-lossy-force-transparent"}, "renders differently"},
 		{"max pixels", []string{"-max-pixels", "10"}, "too many pixels"},
+		{"crop", []string{"-lossy-crop", "5000,0+10x10"}, "cannot crop to"},
+		{"max width", []string{"-lossy-max-width", "-1"}, "cannot scale to at most -1x0"},
 		{"max colors", []string{"-lossy-max-colors", "1"}, "cannot reduce to 1 colors"},
 		{"drop frames", []string{"-lossy-drop-frames", "1"}, "cannot drop one of every 1 frames"},
 	} {
@@ -309,6 +348,9 @@ func TestRunVerifyLossy(t *testing.T) {
 		{[]string{"-lossy-max-colors", "64", "-lossy-color-tolerance", "9"}, "of the 9 allowed"},
 		{[]string{"-lossy-drop-frames", "2"}, "no visual differences, compared to the input without one of every 2 frames"},
 		{[]string{"-lossy-drop-frames", "2", "-lossy-max-colors", "16"}, "reduced to 16 colors and without one of every 2 frames"},
+		{[]string{"-lossy-crop", "2,3+8x10"}, "compared to the input cropped to 2,3+8x10\n"},
+		{[]string{"-lossy-crop", "2,3+12x6", "-lossy-max-width", "8", "-lossy-max-colors", "16"}, "cropped to 2,3+12x6 and scaled to 8x4 and reduced to 16 colors"},
+		{[]string{"-lossy-max-height", "9"}, "Screen: 16x16 → 9x9"},
 		{[]string{"-lossy-max-colors", "16", "-O", "0"}, "no visual differences\n"},
 	} {
 		stdout, _ := runCommand(t, 0, append(tc.args, "-verify", in)...)

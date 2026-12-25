@@ -22,6 +22,7 @@ import (
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giftest"
 )
@@ -91,6 +92,11 @@ var configs = []struct {
 	{name: "lossy-max-colors-mixed", cfg: frames.Config{LossyMaxColors: 32, LossyColorTolerance: 12}, tolerance: 12},
 	{name: "lossy-drop-frames", cfg: frames.Config{LossyDropFrames: 2}},
 	{name: "lossy-drop-frames-mixed", cfg: frames.Config{LossyDropFrames: 3, LossyMaxColors: 16, LossyColorTolerance: 12}, tolerance: 12},
+	{name: "lossy-crop", cfg: frames.Config{LossyCrop: image.Rect(1, 1, 14, 11)}},
+	{name: "lossy-downscale", cfg: frames.Config{LossyMaxWidth: 10, LossyMaxHeight: 8}},
+	{name: "lossy-resize-mixed", cfg: frames.Config{
+		LossyCrop: image.Rect(1, 0, 200, 150), LossyMaxWidth: 12, LossyMaxColors: 16, LossyDropFrames: 3, LossyColorTolerance: 12,
+	}, tolerance: 12},
 	{name: "all-off", cfg: frames.Config{
 		DisableTransparencyBetweenFrames: true,
 		DisableFrameCompressibilityCheck: true,
@@ -307,6 +313,12 @@ func runGate(t *testing.T, c visualCase, configName string, cfg frames.Config, l
 
 	reference := c.load(t)
 	subject := c.load(t)
+
+	if r := cfg.LossyCrop; r != (image.Rectangle{}) {
+		if w, h := gifcanvas.Size(reference); !r.Overlaps(image.Rect(0, 0, w, h)) {
+			t.Skip("too small to crop")
+		}
+	}
 
 	refFrames := len(reference.Image)
 	if err := frames.Reference(t.Context(), reference, cfg); err != nil {

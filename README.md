@@ -16,7 +16,7 @@ enables the lossy settings, and controls concurrency and progress reporting.
 `OptimizeGIF` does the same for a `*gif.GIF` that is already decoded.
 
 If the result would not be smaller than the input, `Optimize` and the `gifopt` command
-write the input unchanged. `OptimizeGIF` has no original file to fall back to, so it
+write the input unchanged, unless you asked for another width or height. `OptimizeGIF` has no original file to fall back to, so it
 always writes its result.
 
 Canceling `ctx` stops the work and returns `ctx.Err()`. `Optimize` writes nothing in that
@@ -71,6 +71,8 @@ gifopt -O 3 animation.gif        # much slower, about 0.2% smaller
 gifopt -lossy-color-tolerance 8 animation.gif  # smaller, with slightly wrong colors
 gifopt -lossy-max-colors 64 animation.gif      # smaller, with fewer colors
 gifopt -lossy-drop-frames 4 animation.gif      # smaller, without every fourth frame
+gifopt -lossy-max-width 320 animation.gif      # scaled down to 320 pixels wide
+gifopt -lossy-crop 10,20+300x200 animation.gif # only the 300x200 pixels from 10,20
 gifdiff a.gif b.gif              # do these two render the same?
 ```
 
@@ -89,13 +91,13 @@ The guarantee is checked, not assumed, in two places:
   no palette slot is free to mark a pixel transparent, the optimizer leaves the frames
   as they were instead of approximating them.
 - **In the tests.** `frames/visual_test.go` optimizes every test fixture and every GIF
-  in `frames/testdata/` under fourteen configurations. Each result is encoded, decoded, and
+  in `frames/testdata/` under seventeen configurations. Each result is encoded, decoded, and
   compared to the input by what it renders. `frames/fuzz_test.go` does the same with
   thousands of random GIFs, and can search for more as a Go fuzz target. Both encoders
   are also tested on their own, so a failure points to either the optimizer or the
   encoder.
 
-Five settings can change what is shown. All are off by default, and all have "Lossy" in
+These settings can change what is shown. All are off by default, and all have "Lossy" in
 their names:
 
 - `frames.Config.LossyForceTransparentColor`: when a frame's palette is full, remaps
@@ -115,10 +117,14 @@ their names:
 - `frames.Config.LossyDropFrames`: drops one of every N frames and shows the one before it
   for longer, so the others still appear at the same time. Of every N, the one shown for the
   shortest time goes, which keeps frames the animation pauses on.
+- `frames.Config.LossyCrop`: keeps only a part of the screen, which itself looks the same.
+- `frames.Config.LossyMaxWidth` and `LossyMaxHeight`: scale the animation down until it fits,
+  with the same proportions. Each pixel becomes the average of the area it covers, drawn in at
+  most 255 colors for the whole animation.
 
 The tests check that no pixel is off by more than the two tolerances allow, and `gifopt
--verify` checks it for your file. With `LossyMaxColors` or `LossyDropFrames`, both compare the
-result to the input after that step, which `frames.Reference` does on its own.
+-verify` checks it for your file. With the settings after those two, both compare the result to
+the input after those steps, which `frames.Reference` does on its own.
 
 Speed and size
 --------------
@@ -155,6 +161,7 @@ as skipping `frames.Optimize`. The finer-grained settings:
 | `frames.Config.LossyColorTolerance` | The setting for the smallest lossy output. Over the corpus, 4 saves 1.3%, 8 saves 18% and 16 saves 45% (up to 86%). Most of that comes from the transparency tolerance it includes: drawing in similar colors adds 1.5% at 8 and 3.8% at 16. It adds most where that tolerance finds little to do, 30% and 48% on one file with a new palette in every frame, and nothing where a palette has no two colors that close. A few files come out up to 3% larger than with the transparency tolerance alone. 8 is hard to notice; 16 loses fine texture in dark areas. Frame optimization takes about three times as long. |
 | `frames.Config.LossyMaxColors` | Over the corpus, 128 saves 11%, 64 saves 27% and 32 saves 43%, and optimization takes no longer. It works on flat animations too, where the tolerances find little to do, but does nothing for a GIF that already has fewer colors. 128 is hard to notice on most files; 32 shows bands in smooth areas. With a `LossyColorTolerance` of 8, which saves 18% alone, 128 colors save 20% and 64 save 30%. The input can already come from a lossy encoder, which chose its pixels to compress well. New colors undo that, and one such file came out 18% larger than the input at 128, so `gifopt` kept the input. |
 | `frames.Config.LossyDropFrames` | Over the corpus, 2 saves 43% and 4 saves 21%. That is less than the share of frames dropped, because the frames that are left differ more from each other. Motion gets less smooth: 2 halves the frame rate, which shows in anything but slow animations. It combines with the other settings. |
+| `frames.Config.LossyMaxWidth`, `LossyMaxHeight` | The largest savings if the animation is shown small anyway. Over the corpus, whose files are 120 to 640 pixels wide, a width of 320 saves 36% and 240 saves 64%. Scaling a GIF down only a little can make it larger, because averaging blurs pixels that compressed well: one file from a lossy encoder grew 17% going from 370 to 320 pixels. With `LossyMaxColors` at 128 as well, it came out 5% smaller than the input. |
 
 For reference, on a local corpus of 18 GIFs (29.4 MB in total, mostly files from the
 web that were already optimized), the full pipeline writes 28.6 MB. Writing the same
@@ -166,7 +173,7 @@ Packages
 | Package | What it does |
 | --- | --- |
 | `gifopt` | The entry point. `Optimize(ctx, w, r, opts)` runs the frame optimizer and the encoder in one call, at a chosen `Level`. |
-| `frames` | The frame optimizer. `Optimize(ctx, g, cfg)` rewrites frames in place; `Scale(g, n)` enlarges every frame by an integer factor, and `ReduceColors(ctx, g, n)` reduces an animation to `n` colors, and `DropFrames(ctx, g, n)` drops one of every `n` frames. |
+| `frames` | The frame optimizer. `Optimize(ctx, g, cfg)` rewrites frames in place; `Scale(g, n)` enlarges every frame by an integer factor, `Downscale(ctx, g, w, h)` shrinks an animation to fit a size, `Crop(g, r)` cuts it to a rectangle, `ReduceColors(ctx, g, n)` reduces an animation to `n` colors, and `DropFrames(ctx, g, n)` drops one of every `n` frames. |
 | `gifenc` | A GIF encoder with optimized LZW. `EncodeAll(ctx, w, g, opts)` and `Encode(ctx, w, m, opts)` mirror `image/gif`, plus a context; `Options` adds the LZW search settings, concurrency and progress reporting. |
 | `gifdiff` | Compares two GIFs by what they render, not how they are structured, and merges consecutive frames that look identical. The optimizer's tests use it to check the output. |
 | `cmd/gifopt` | Runs the optimizer and the encoder on one or more files and reports how much each step saved. `-verify` checks the result with gifdiff. |

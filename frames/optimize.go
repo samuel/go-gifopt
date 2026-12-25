@@ -62,6 +62,12 @@ type Config struct {
 	// LossyDropFrames, 2 or more, permits dropping one of every this many frames; see
 	// DropFrames. Off (0) by default.
 	LossyDropFrames int
+	// LossyCrop, if not zero, cuts the animation to this part of the screen; see Crop.
+	LossyCrop image.Rectangle
+	// LossyMaxWidth and LossyMaxHeight, if not 0, permit scaling the animation down to at most
+	// this size, with the same proportions; see Downscale. That comes after LossyCrop and
+	// before LossyMaxColors, which limits the new colors that scaling makes. Off (0) by default.
+	LossyMaxWidth, LossyMaxHeight int
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
 	// no limit. Optimize needs up to about 45 bytes per pixel of that area, 60 with a tolerance, and a
@@ -79,15 +85,32 @@ func (c *Config) validate() error {
 	if n := c.LossyDropFrames; n != 0 && n < minDropInterval {
 		return errDropInterval(n)
 	}
+	if r := c.LossyCrop; r != (image.Rectangle{}) && r.Empty() {
+		return fmt.Errorf("frames: cannot crop to %v, which is empty", r)
+	}
+	if c.LossyMaxWidth < 0 || c.LossyMaxHeight < 0 {
+		return errMaxSize(c.LossyMaxWidth, c.LossyMaxHeight)
+	}
 	return nil
 }
 
 // Reference changes g to what the result of Optimize with cfg has to look like: exactly, or
-// within the tolerances if there are any. It does what LossyMaxColors and LossyDropFrames
-// ask for, and nothing if neither is set. Optimize does the same first.
+// within the tolerances if there are any. It does what LossyCrop, LossyMaxWidth,
+// LossyMaxHeight, LossyMaxColors and LossyDropFrames ask for, in that order, and nothing if none
+// is set. Optimize does the same first.
 func Reference(ctx context.Context, g *gif.GIF, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
+	}
+	if cfg.LossyCrop != (image.Rectangle{}) {
+		if err := Crop(g, cfg.LossyCrop); err != nil {
+			return err
+		}
+	}
+	if cfg.LossyMaxWidth != 0 || cfg.LossyMaxHeight != 0 {
+		if err := Downscale(ctx, g, cfg.LossyMaxWidth, cfg.LossyMaxHeight); err != nil {
+			return err
+		}
 	}
 	if cfg.LossyMaxColors != 0 {
 		if err := ReduceColors(ctx, g, cfg.LossyMaxColors); err != nil {
@@ -175,7 +198,7 @@ func Scale(g *gif.GIF, multiplier int) {
 //
 // If ctx is done before Optimize is, it returns ctx.Err(). ctx is checked between frames.
 // g may have been partly rewritten by then, but still renders the same, unless
-// LossyForceTransparentColor, LossyMaxColors or LossyDropFrames is set.
+// LossyForceTransparentColor or one of the settings Reference applies is set.
 //
 // Candidate sizes are compared with compress/lzw, so an encoder that compresses
 // worse than that may still produce a larger file. The output can use every disposal
