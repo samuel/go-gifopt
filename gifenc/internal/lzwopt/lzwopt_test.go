@@ -2,6 +2,7 @@ package lzwopt
 
 import (
 	"bytes"
+	"cmp"
 	"compress/lzw"
 	"fmt"
 	"image/gif"
@@ -562,6 +563,7 @@ func TestFindsFixedResets(t *testing.T) {
 		for _, positions := range []int{1, 16, 128} {
 			opts := DefaultOptions()
 			opts.AlignmentPositions = positions
+			opts.Refine = false
 			out, err := Encode(t.Context(), data, minCodeSize, opts)
 			if err != nil {
 				t.Fatal(err)
@@ -711,6 +713,7 @@ func TestAlignmentPositionsControlsTheSweep(t *testing.T) {
 	for _, positions := range []int{1, 16, 128, 2048} {
 		opts := DefaultOptions()
 		opts.AlignmentPositions = positions
+		opts.Refine = false
 		out, err := Encode(t.Context(), data, 6, opts)
 		if err != nil {
 			t.Fatalf("positions %d: %v", positions, err)
@@ -725,11 +728,8 @@ func TestAlignmentPositionsControlsTheSweep(t *testing.T) {
 	}
 }
 
-// TestWorkersMatchSequential checks that borrowing workers for the sweep changes
-// nothing in the output, whatever their number. The small dictionary makes the token
-// limit grow during the sweep, so some borrowed scans fall short of the limit they are
-// resolved under and have to be redone.
-func TestWorkersMatchSequential(t *testing.T) {
+// sweepInputs returns data for minCodeSize 6 that takes several blocks to encode.
+func sweepInputs() map[string][]byte {
 	periodic := make([]byte, 30000)
 	for i := range periodic {
 		periodic[i] = byte((i % 37) * 3 % 64)
@@ -739,7 +739,112 @@ func TestWorkersMatchSequential(t *testing.T) {
 		noisy[i] = byte((i*7 + i/13 + i*i/97) % 64)
 	}
 	fixedResets, _ := fixedResetData(6, maxDictionary, 9000)
-	inputs := map[string][]byte{"periodic": periodic, "noisy": noisy, "fixed-resets": fixedResets}
+	// Each part repeats strings of its own, so a block should end where the part does.
+	rng := rand.New(rand.NewPCG(3, 4))
+	var parts []byte
+	for _, size := range []int{17011, 9973, 14009} {
+		words := make([][]byte, 300)
+		for i := range words {
+			words[i] = make([]byte, 3+rng.IntN(12))
+			for j := range words[i] {
+				words[i][j] = byte(rng.IntN(64))
+			}
+		}
+		for end := len(parts) + size; len(parts) < end; {
+			parts = append(parts, words[rng.IntN(len(words))]...)
+		}
+	}
+	return map[string][]byte{"periodic": periodic, "noisy": noisy, "fixed-resets": fixedResets, "parts": parts}
+}
+
+// TestRefine checks that every sweep is at least as good as the one before, and that the
+// encoded data takes exactly the bits the last one counted.
+func TestRefine(t *testing.T) {
+	const minCodeSize = 6
+	greedy := DefaultOptions()
+	greedy.NonGreedy = false
+	nonGreedy := DefaultOptions()
+	nonGreedy.SmartGreedy = false
+	small := DefaultOptions()
+	small.MaxDictionary = 300
+	configs := map[string]Options{"default": DefaultOptions(), "greedy": greedy, "non-greedy": nonGreedy, "small-dictionary": small}
+
+	for cn, opts := range configs {
+		opts.AlignmentPositions = 8
+		opts.StartWithClearCode = false
+		improved := false
+		for in, data := range sweepInputs() {
+			enc := newLZWEncoder(data, minCodeSize, cmp.Or(opts.MaxDictionary, defaultMaxDictionary))
+			enc.prefix = prefixHashes(data)
+
+			step := resolveAlignment(0, opts.AlignmentPositions, len(data))
+			p := &sweepPlan{positions: enc.sweepPositions(t.Context(), step)}
+			best, err := enc.sweep(t.Context(), p, opts, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := best[0].totalBits
+			for step > 1 {
+				before := best[0].totalBits
+				step = (step + refineDivisor - 1) / refineDivisor
+				p = p.refine(best, step, opts)
+				if best, err = enc.sweep(t.Context(), p, opts, nil); err != nil {
+					t.Fatal(err)
+				}
+				if best[0].totalBits > before {
+					t.Errorf("%s/%s: %d bits in steps of %d, %d before", cn, in, best[0].totalBits, step, before)
+				}
+			}
+			improved = improved || best[0].totalBits < first
+
+			bs, err := enc.optimizeAndMerge(t.Context(), opts, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := int64(bs.Len()), best[0].totalBits; got != want {
+				t.Errorf("%s/%s: encoded in %d bits, the sweep counted %d", cn, in, got, want)
+			}
+			enc.release()
+
+			opts := opts
+			opts.StartWithClearCode = true
+			if !bytes.Equal(roundTrip(t, data, minCodeSize, opts), data) {
+				t.Errorf("%s/%s: round-trip mismatch", cn, in)
+			}
+		}
+		if !improved {
+			t.Errorf("%s: refining made nothing smaller, so this shows nothing", cn)
+		}
+	}
+}
+
+func TestProgress(t *testing.T) {
+	data := sweepInputs()["noisy"]
+	for _, refine := range []bool{false, true} {
+		opts := DefaultOptions()
+		opts.Refine = refine
+		last := 0
+		opts.Progress = func(done, total int) {
+			if total != len(data) || done < last || done > total {
+				t.Fatalf("refine %v: %d of %d after %d", refine, done, total, last)
+			}
+			last = done
+		}
+		if _, err := Encode(t.Context(), data, 6, opts); err != nil {
+			t.Fatal(err)
+		}
+		if last != len(data) {
+			t.Errorf("refine %v: ended at %d of %d", refine, last, len(data))
+		}
+	}
+}
+
+// TestWorkersMatchSequential checks that borrowing workers for the sweep changes
+// nothing in the output, whatever their number. The small dictionary makes the token
+// limit grow during the sweep, so some borrowed scans fall short of the limit they are
+// resolved under and have to be redone.
+func TestWorkersMatchSequential(t *testing.T) {
+	inputs := sweepInputs()
 
 	small := DefaultOptions()
 	small.MaxDictionary = 300
@@ -747,7 +852,11 @@ func TestWorkersMatchSequential(t *testing.T) {
 	fine.Alignment = 50
 	greedy := DefaultOptions()
 	greedy.NonGreedy = false
-	configs := map[string]Options{"default": DefaultOptions(), "small-dictionary": small, "fine": fine, "greedy": greedy}
+	unrefined := DefaultOptions()
+	unrefined.Refine = false
+	configs := map[string]Options{
+		"default": DefaultOptions(), "small-dictionary": small, "fine": fine, "greedy": greedy, "unrefined": unrefined,
+	}
 
 	for in, data := range inputs {
 		for cn, opts := range configs {

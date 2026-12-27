@@ -25,9 +25,9 @@ import (
 // Level trades encoding time for size. Every level is lossless.
 //
 // What varies is how many candidate block starts the LZW search sweeps per frame, and
-// whether it uses non-greedy matching. Measured over the corpus against
-// LevelThorough: LevelBalanced costs 0.24% for 11x less time, and LevelFast costs 0.94%
-// for 40x less, and at most 1.6% on any file.
+// whether it refines them and uses non-greedy matching. Measured over the corpus against
+// LevelThorough: LevelBalanced costs 0.07% for 3x less time, and LevelFast costs 1.0%
+// for 10x less, and at most 1.7% on any file.
 type Level int
 
 const (
@@ -133,9 +133,13 @@ func (o Options) EncoderOptions() (gifenc.Options, error) {
 	switch o.Level {
 	case LevelDefault, LevelBalanced:
 	case LevelFast:
-		lzw = withSearch(lzw, 16, false)
+		lzw.AlignmentPositions = 16
+		lzw.Refine = false
+		// Non-greedy matching alone can compress worse than plain greedy, so the two go
+		// together.
+		lzw.NonGreedy, lzw.SmartGreedy = false, false
 	case LevelThorough:
-		lzw = withSearch(lzw, 2048, true)
+		lzw.AlignmentPositions = 512
 	default:
 		return gifenc.Options{}, fmt.Errorf("gifopt: unknown level %d, want %d to %d",
 			o.Level, LevelDefault, LevelThorough)
@@ -145,16 +149,6 @@ func (o Options) EncoderOptions() (gifenc.Options, error) {
 		Concurrency: o.Concurrency,
 		Progress:    o.Progress,
 	}, nil
-}
-
-// withSearch returns opts with the given search breadth, turning NonGreedy and
-// SmartGreedy on or off together: non-greedy alone can compress worse than plain
-// greedy, and turning the pair off is three times faster for about 0.3% in size.
-func withSearch(opts gifenc.LZWOptions, positions int, nonGreedy bool) gifenc.LZWOptions {
-	opts.AlignmentPositions = positions
-	opts.NonGreedy = nonGreedy
-	opts.SmartGreedy = nonGreedy
-	return opts
 }
 
 // Optimize decodes a GIF from r and writes a smaller one that renders the same to w.

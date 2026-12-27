@@ -39,19 +39,22 @@ type setting struct {
 	lzw            gifenc.LZWOptions
 }
 
+const settingSyntax = "want O and a level, or p, g or n, a number and optionally r"
+
 // parseSetting reads a gifopt level, O0 to O3, or a number of block starts to search: p256
 // with the default matching, g256 with greedy matching, or n256 with non-greedy matching
-// and no greedy sweep.
+// only. An r at the end, as in p64r, refines the search.
 func parseSetting(name string) (setting, error) {
 	s := setting{name: name, optimizeFrames: true, lzw: gifenc.DefaultLZWOptions()}
 	if name == "" {
 		return s, errors.New("empty setting")
 	}
-	n, err := strconv.Atoi(name[1:])
-	if err != nil {
-		return s, fmt.Errorf("setting %q: want O, p, g or n and a number", name)
-	}
 	kind := name[0]
+	digits, refine := strings.CutSuffix(name[1:], "r")
+	n, err := strconv.Atoi(digits)
+	if err != nil || kind == 'O' && refine {
+		return s, fmt.Errorf("setting %q: %s", name, settingSyntax)
+	}
 	if kind == 'O' && n == 0 {
 		s.optimizeFrames = false
 		kind, n = 'g', 1
@@ -64,7 +67,7 @@ func parseSetting(name string) (setting, error) {
 		}
 		s.lzw = *opts.LZW
 	case (kind == 'p' || kind == 'g' || kind == 'n') && n > 0:
-		s.lzw.AlignmentPositions = n
+		s.lzw.AlignmentPositions, s.lzw.Refine = n, refine
 		switch kind {
 		case 'g':
 			s.lzw.NonGreedy, s.lzw.SmartGreedy = false, false
@@ -72,7 +75,7 @@ func parseSetting(name string) (setting, error) {
 			s.lzw.SmartGreedy = false
 		}
 	default:
-		return s, fmt.Errorf("setting %q: want O, p, g or n and a number", name)
+		return s, fmt.Errorf("setting %q: %s", name, settingSyntax)
 	}
 	return s, nil
 }
@@ -82,7 +85,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	names := flags.String("settings", "O1,O2",
 		"comma-separated settings: O0 to O3 for a gifopt level, or a letter and a number of block starts "+
-			"to search: p for the default matching, g for greedy, n for non-greedy without the greedy sweep")
+			"to search: p for the default matching, g for greedy, n for non-greedy only, "+
+			"and an r at the end to refine the search")
 	var cfg frames.Config
 	flags.IntVar(&cfg.LossyMaxWidth, "lossy-max-width", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyMaxHeight, "lossy-max-height", 0, "see gifopt; not used by O0")

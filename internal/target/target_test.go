@@ -49,7 +49,7 @@ func encoded(t *testing.T, g *gif.GIF, cfg frames.Config, enc gifenc.Options) in
 // fastOptions returns encoder options for which estimates are exact.
 func fastOptions() gifenc.Options {
 	lzw := gifenc.DefaultLZWOptions()
-	lzw.AlignmentPositions, lzw.NonGreedy, lzw.SmartGreedy = 16, false, false
+	lzw.AlignmentPositions, lzw.Refine, lzw.NonGreedy, lzw.SmartGreedy = 16, false, false, false
 	return gifenc.Options{LZW: &lzw}
 }
 

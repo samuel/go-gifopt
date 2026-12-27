@@ -103,6 +103,7 @@ var allFlags = []struct {
 	{"max-pixels", []string{"-max-pixels", "99"}, func(o *options) { o.frames.MaxPixels = 99 }},
 	{"lzw-alignment", []string{"-lzw-alignment", "77"}, func(o *options) { o.lzw.Alignment = 77 }},
 	{"lzw-alignment-positions", []string{"-lzw-alignment-positions", "33"}, func(o *options) { o.lzw.AlignmentPositions = 33 }},
+	{"lzw-refine", []string{"-lzw-refine"}, func(o *options) { o.lzw.Refine = true }},
 	{"lzw-max-dict", []string{"-lzw-max-dict", "1000"}, func(o *options) { o.lzw.MaxDictionary = 1000 }},
 	{"lzw-non-greedy", []string{"-lzw-non-greedy"}, func(o *options) { o.lzw.NonGreedy = true }},
 	{"lzw-min-non-greedy-match", []string{"-lzw-min-non-greedy-match", "9"}, func(o *options) { o.lzw.MinNonGreedyMatch = 9 }},

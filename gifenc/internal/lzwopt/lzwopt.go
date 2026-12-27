@@ -23,6 +23,10 @@ type Options struct {
 	// considers per frame, whatever the frame size; 0 means the package default.
 	// Encoding time is roughly proportional to it.
 	AlignmentPositions int
+	// Refine searches again around the block boundaries chosen, in ever smaller steps,
+	// down to single bytes. That finds most of what a much larger AlignmentPositions
+	// would, in a fraction of the time. The result is never larger than without it.
+	Refine bool
 	// MaxDictionary forces a clear before the dictionary reaches this size
 	// (0 = the GIF maximum of 4096). Must be in [(1<<minCodeSize)+2, 4096] when set.
 	MaxDictionary int
@@ -34,12 +38,9 @@ type Options struct {
 	MinImprovement int
 	// SplitRuns allows non-greedy to split long runs of the same byte (default false).
 	SplitRuns bool
-	// SmartGreedy runs an additional greedy DP sweep after the non-greedy one, keeping
-	// the better result per block start. It only applies with NonGreedy, and should
-	// stay on with it: it costs 30% of the encoding time for 0.3% in size, and
-	// prevents non-greedy matching from compressing worse than plain greedy. To go
-	// faster, turn NonGreedy off instead, which is three times cheaper than the pair
-	// and costs about 0.3% in size.
+	// SmartGreedy tries greedy matching for each block as well, and keeps the better of
+	// the two. It only applies with NonGreedy, and should stay on with it, because
+	// non-greedy matching alone can compress worse than plain greedy.
 	SmartGreedy bool
 	// StartWithClearCode prepends an initial clear code (required by most decoders, default true).
 	StartWithClearCode bool
@@ -53,6 +54,7 @@ func DefaultOptions() Options {
 	return Options{
 		Alignment:          0, // auto, see Options.Alignment
 		AlignmentPositions: autoAlignmentPositions,
+		Refine:             true,
 		MinNonGreedyMatch:  2,
 		MinImprovement:     1,
 		NonGreedy:          true,
@@ -63,11 +65,7 @@ func DefaultOptions() Options {
 
 // autoAlignmentPositions is the default for Options.AlignmentPositions. Frames no
 // larger than this are searched at every byte.
-//
-// It is the knee of the measured curve: over the corpus it comes within 0.24% of
-// searching 2048 positions for 14x less time, and the size saved per extra second of
-// encoding falls nearly threefold from 64 to 128 positions to 128 to 256, and keeps falling.
-const autoAlignmentPositions = 128
+const autoAlignmentPositions = 64
 
 // resolveAlignment returns the search granularity for n bytes of input, expanding a
 // non-positive alignment into one that sweeps about positions candidates.

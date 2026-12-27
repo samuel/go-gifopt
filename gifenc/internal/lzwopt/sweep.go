@@ -2,6 +2,7 @@ package lzwopt
 
 import (
 	"context"
+	"math"
 	"slices"
 )
 
@@ -21,7 +22,7 @@ type split struct {
 type scanResult struct {
 	splits []split
 	// tokens is how many tokens were scanned, and reachedEnd whether they reached the
-	// end of the data.
+	// last place the block could end.
 	tokens     int
 	reachedEnd bool
 }
@@ -138,22 +139,94 @@ func (e *lzwEncoder) sweepPositions(ctx context.Context, alignment int) []int {
 	return slices.Compact(positions)
 }
 
-// optimizeAndMerge runs the right-to-left DP sweep to find the optimal split points,
-// then encodes the data in one forward pass. The sweep borrows idle workers from w
-// when it is non-nil. It checks ctx before each block of the sweep, and no borrowed
-// worker is still running when it returns.
-func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Workers) (*BitStream, error) {
+// sweepPlan is what one sweep considers.
+type sweepPlan struct {
+	// positions are where a block can start or end, in order. The last is the end of the
+	// data, where a block can only end.
+	positions []int
+	// reach limits how far blocks are scanned: one from positions[i] can end only at
+	// positions[:reach[i]]. If it is nil, tokens are the only limit.
+	reach []int
+	// greedy is whether to try only greedy matching from each position, and only
+	// non-greedy where it is false. If it is nil, the options decide, and both are tried
+	// with SmartGreedy.
+	greedy []bool
+}
+
+// endsFrom returns the positions a block from positions[start] can end at, and any
+// before it.
+func (p *sweepPlan) endsFrom(start int) []int {
+	if p.reach == nil {
+		return p.positions
+	}
+	return p.positions[:p.reach[start]]
+}
+
+// Refining sweeps again near the chosen splits, at refineDivisor times the resolution of
+// the sweep before, until it considers single bytes. It tries refineSteps positions on
+// each side of a split, which is up to where the sweep before had its next one.
+const (
+	refineDivisor = 4
+	refineSteps   = refineDivisor - 1
+)
+
+// refine plans a sweep of positions step apart around the splits that best, the result of
+// sweeping p, chose. It includes those splits, with the matching chosen for their blocks,
+// so the new sweep can't come out larger.
+func (p *sweepPlan) refine(best []bestBlock, step int, opts Options) *sweepPlan {
+	// chosen are the starts of the chosen blocks, and the end of the data.
+	var chosen []int
+	var greedy []bool
+	last := len(p.positions) - 1
+	for i := 0; i < last; i = best[i].end {
+		chosen = append(chosen, p.positions[i])
+		greedy = append(greedy, best[i].nongreedy == 0)
+	}
+	n := p.positions[last]
+	chosen = append(chosen, n)
+
+	positions := []int{0, n}
+	for _, c := range chosen[1 : len(chosen)-1] {
+		for k := -refineSteps; k <= refineSteps; k++ {
+			if pos := c + k*step; pos > 0 && pos < n {
+				positions = append(positions, pos)
+			}
+		}
+	}
+	slices.Sort(positions)
+	fine := &sweepPlan{positions: slices.Compact(positions)}
+
+	starts := len(fine.positions) - 1
+	fine.reach = make([]int, starts)
+	if opts.NonGreedy && opts.SmartGreedy {
+		fine.greedy = make([]bool, starts)
+	}
+	nearest := 0
+	for i, pos := range fine.positions[:starts] {
+		// A block can end anywhere around the first split that isn't its own start.
+		next, _ := slices.BinarySearch(chosen, pos+refineSteps*step+1)
+		next = min(next, len(chosen)-1)
+		fine.reach[i], _ = slices.BinarySearch(fine.positions, chosen[next]+refineSteps*step+1)
+		if fine.greedy != nil {
+			for nearest+1 < len(greedy) && chosen[nearest+1]-pos <= pos-chosen[nearest] {
+				nearest++
+			}
+			fine.greedy[i] = greedy[nearest]
+		}
+	}
+	return fine
+}
+
+// sweep finds the cheapest way to split the data at the positions in p, going from right to
+// left. The result has the best block from each position, and a zero entry for the end of
+// the data. It borrows idle workers from w when it is non-nil. It checks ctx before each
+// block, and no borrowed worker is still running when it returns.
+func (e *lzwEncoder) sweep(ctx context.Context, p *sweepPlan, opts Options, w *Workers) ([]bestBlock, error) {
 	n := len(e.data)
-
-	alignment := resolveAlignment(opts.Alignment, opts.AlignmentPositions, n)
-
-	positions := e.sweepPositions(ctx, alignment)
+	positions := p.positions
 	best := make([]bestBlock, len(positions))
 	// starts is how many of the positions a block can start at.
 	starts := len(positions) - 1
-
-	sweepOpts := opts
-	sweepOpts.StartWithClearCode = false
 
 	// Without a bound, every swept position is encoded to the end of the data, which
 	// makes the sweep quadratic in the frame size.
@@ -163,20 +236,28 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 	// are short and grow smoothly, so the bound has grown past a long block by the time
 	// one is needed.
 	tokenLimit := dpSaturationSlack * e.maxDict
-
-	sweeps := 1
-	if opts.SmartGreedy && opts.NonGreedy {
-		sweeps = 2
+	if p.reach != nil {
+		tokenLimit = math.MaxInt
 	}
-	// Job k scans the block at position k%starts, counted from the right, in sweep
-	// k/starts. The second sweep is pure greedy, and overwrites best[i] where greedy
-	// wins: non-greedy matching can pollute the dictionary with duplicate entries and
-	// come out larger.
-	total := sweeps * starts
-	jobStart := func(k int) int { return starts - 1 - k%starts }
+
+	// Non-greedy matching can pollute the dictionary with duplicate entries and come out
+	// larger, so SmartGreedy scans each block both ways. Both have to be resolved before
+	// moving on, because the blocks before this one are priced by the better of the two.
+	scans := 1
+	if opts.SmartGreedy && opts.NonGreedy && p.greedy == nil {
+		scans = 2
+	}
+	// Job k scans the block at position k/scans, counted from the right.
+	total := scans * starts
+	jobStart := func(k int) int { return starts - 1 - k/scans }
 	jobOpts := func(k int) Options {
-		o := sweepOpts
-		o.NonGreedy = opts.NonGreedy && k/starts == 0
+		o := opts
+		o.StartWithClearCode = false
+		if p.greedy != nil {
+			o.NonGreedy = !p.greedy[jobStart(k)]
+		} else if k%scans == 1 {
+			o.NonGreedy = false
+		}
 		return o
 	}
 
@@ -194,11 +275,11 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 	borrow := func(k, limit int) {
 		j := &jobs[k%len(jobs)]
 		j.borrowed = true
-		pos, o := positions[jobStart(k)], jobOpts(k)
+		pos, ends, o := positions[jobStart(k)], p.endsFrom(jobStart(k)), jobOpts(k)
 		go func() {
 			b := newLZWEncoder(e.data, e.minCodeSize, e.maxDict)
 			b.prefix = e.prefix
-			b.encodeBlock(pos, 0, nil, true, o, &j.result, positions, limit)
+			b.encodeBlock(pos, 0, nil, true, o, &j.result, ends, limit)
 			b.release()
 			w.release()
 			j.done <- struct{}{}
@@ -234,18 +315,60 @@ func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Work
 			r = &j.result
 		}
 		if r == &inline || !r.covers(tokenLimit) {
-			e.encodeBlock(pos, 0, nil, true, jobOpts(k), &inline, positions, tokenLimit)
+			e.encodeBlock(pos, 0, nil, true, jobOpts(k), &inline, p.endsFrom(start), tokenLimit)
 			r = &inline
 		}
 		resolve(best, start, r, tokenLimit)
 		tokenLimit = max(tokenLimit, 2*best[start].tokens)
 		if opts.Progress != nil {
-			// Spread across all sweeps so progress only increases and reaches the
-			// total after the last one.
-			sweep := k / starts
-			opts.Progress((sweep*n+(n-pos))/sweeps, n)
+			opts.Progress(n-pos, n)
 		}
 	}
+	return best, nil
+}
+
+// optimizeAndMerge sweeps for the best split points, refines them if opts asks for it, then
+// encodes the data in one forward pass. Idle workers are borrowed from w when it is
+// non-nil, and none is still running when it returns.
+func (e *lzwEncoder) optimizeAndMerge(ctx context.Context, opts Options, w *Workers) (*BitStream, error) {
+	n := len(e.data)
+	alignment := resolveAlignment(opts.Alignment, opts.AlignmentPositions, n)
+
+	// steps are the distances between positions of the sweeps that refine.
+	var steps []int
+	if opts.Refine {
+		for step := alignment; step > 1; {
+			step = (step + refineDivisor - 1) / refineDivisor
+			steps = append(steps, step)
+		}
+	}
+
+	// The first sweep takes about as long as the others together, so it is half the
+	// progress and they share the rest.
+	sweepOpts := opts
+	report := func(before, parts int) {
+		if opts.Progress != nil && len(steps) > 0 {
+			sweepOpts.Progress = func(done, total int) {
+				opts.Progress((before*total+parts*done)/(2*len(steps)), total)
+			}
+		}
+	}
+
+	report(0, len(steps))
+	p := &sweepPlan{positions: e.sweepPositions(ctx, alignment)}
+	best, err := e.sweep(ctx, p, sweepOpts, w)
+	if err != nil {
+		return nil, err
+	}
+	for i, step := range steps {
+		report(len(steps)+i, 1)
+		p = p.refine(best, step, opts)
+		if best, err = e.sweep(ctx, p, sweepOpts, w); err != nil {
+			return nil, err
+		}
+	}
+	positions := p.positions
+	starts := len(positions) - 1
 
 	bs := &BitStream{}
 

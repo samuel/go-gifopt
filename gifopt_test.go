@@ -129,7 +129,12 @@ func TestLevels(t *testing.T) {
 func TestOptimizeNeverGrows(t *testing.T) {
 	g := giftest.Noise()
 	var in bytes.Buffer
-	if err := gifopt.OptimizeGIF(t.Context(), &in, g, &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+	exhaustive := gifenc.DefaultLZWOptions()
+	exhaustive.Alignment = 1
+	if err := frames.Optimize(t.Context(), g, frames.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gifenc.EncodeAll(t.Context(), &in, g, &gifenc.Options{LZW: &exhaustive}); err != nil {
 		t.Fatal(err)
 	}
 	fast := &gifopt.Options{Level: gifopt.LevelFast}

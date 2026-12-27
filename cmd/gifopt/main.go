@@ -40,6 +40,7 @@ func settingsForLevel(level int) (optimizeFrames bool, lzwOpts gifenc.LZWOptions
 	if level == levelRepack {
 		lzwOpts = gifenc.DefaultLZWOptions()
 		lzwOpts.AlignmentPositions = 1
+		lzwOpts.Refine = false
 		lzwOpts.NonGreedy = false
 		lzwOpts.SmartGreedy = false
 		return false, lzwOpts, nil
@@ -225,6 +226,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lzwAlignmentPositions := flags.Int("lzw-alignment-positions", defLZW.AlignmentPositions,
 		"number of evenly spaced block starts to search per frame, regardless of frame size (0=library default). "+
 			"Encoding time is roughly proportional to it")
+	lzwRefine := flags.Bool("lzw-refine", defLZW.Refine,
+		"search again around the block boundaries chosen, down to single bytes")
 	lzwMaxDict := flags.Int("lzw-max-dict", defLZW.MaxDictionary,
 		"clear the LZW dictionary when it reaches this size (0=4096, the GIF maximum)")
 	lzwNonGreedy := flags.Bool("lzw-non-greedy", defLZW.NonGreedy,
@@ -236,7 +239,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lzwSplitRuns := flags.Bool("lzw-split-runs", defLZW.SplitRuns,
 		"allow non-greedy matching to split long runs of the same byte")
 	lzwSmartGreedy := flags.Bool("lzw-smart-greedy", defLZW.SmartGreedy,
-		"also run a greedy sweep and keep the better result per block, so non-greedy matching can't do worse than greedy")
+		"also try greedy matching and keep the better result per block, so non-greedy matching can't do worse than greedy")
 	lzwNoClearCode := flags.Bool("lzw-no-clear-code", !defLZW.StartWithClearCode,
 		"omit the initial LZW clear code (not recommended; most decoders require it)")
 
@@ -321,6 +324,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			lzwOpts.Alignment = *lzwAlignment
 		case "lzw-alignment-positions":
 			lzwOpts.AlignmentPositions = *lzwAlignmentPositions
+		case "lzw-refine":
+			lzwOpts.Refine = *lzwRefine
 		case "lzw-max-dict":
 			lzwOpts.MaxDictionary = *lzwMaxDict
 		case "lzw-non-greedy":

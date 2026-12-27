@@ -67,7 +67,7 @@ go install samuelks.com/gifopt/cmd/gifopt@latest
 go install samuelks.com/gifopt/cmd/gifdiff@latest
 
 gifopt -verify animation.gif     # writes animation_opt.gif
-gifopt -O 3 animation.gif        # much slower, about 0.2% smaller
+gifopt -O 3 animation.gif        # 3 times slower, about 0.07% smaller
 gifopt -lossy-color-tolerance 8 animation.gif  # smaller, with slightly wrong colors
 gifopt -lossy-max-colors 64 animation.gif      # smaller, with fewer colors
 gifopt -lossy-drop-frames 4 animation.gif      # smaller, without every fourth frame
@@ -143,14 +143,14 @@ level changes what the animation looks like:
 
 | Level | Use | Size compared to `-O 3` | Time |
 | --- | --- | --- | --- |
-| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +2.2% | 230x faster |
-| `-O 1` | Fast. | +0.9% | 40x faster |
-| `-O 2` | **Balanced, the default.** | +0.2% | 11x faster |
+| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +2.2% | 70x faster |
+| `-O 1` | Fast. | +1.0% | 10x faster |
+| `-O 2` | **Balanced, the default.** | +0.07% | 3x faster |
 | `-O 3` | Thorough: the smallest output this encoder produces. | — | — |
 
 These figures are totals over an 18-file, 29.4 MB corpus, timed on 10 cores without
-counting decoding. Per file, level 2 is at most 0.45% larger than level 3, and level 1 at
-most 1.6%. Level 1's time is mostly frame optimization, not compression. A coarser search loses
+counting decoding. Per file, level 2 is at most 0.15% larger than level 3, and level 1 at
+most 1.7%. Level 1's time is mostly frame optimization, not compression. A coarser search loses
 more on larger frames, while the time it saves does not grow with frame size.
 
 Any flag given explicitly overrides the level. In the library, `Options.Level` accepts
@@ -159,12 +159,13 @@ as skipping `frames.Optimize`. The finer-grained settings:
 
 | Setting | Effect |
 | --- | --- |
-| `gifenc.LZWOptions.AlignmentPositions` | How many evenly spaced dictionary restart points the encoder searches per frame, besides the places where an encoder with a fixed reset would restart, which it always searches. This is the main trade-off between time and size, and it is what `-O` sets. Encoding time is roughly proportional to it. The default of 128 is where returns start to fall off: doubling it makes the output 0.08% smaller and takes twice as long, and raising it to 2048 makes the output 0.24% smaller but takes 14x as long. |
+| `gifenc.LZWOptions.AlignmentPositions` | How many evenly spaced dictionary restart points the encoder searches per frame, besides the places where an encoder with a fixed reset would restart, which it always searches. Without `Refine`, encoding time is roughly proportional to it. With `Refine` it matters less: over the corpus, going from the default of 64 to 512, which is what `-O 3` does, makes the output 0.07% smaller and takes 4x as long. |
+| `gifenc.LZWOptions.Refine` | Searches again around the restart points chosen, in ever smaller steps, down to single bytes. On by default. It makes the output 0.3% smaller and takes 1.7x as long, which is better than any number of evenly spaced positions does in that time. `-O 1` turns it off. |
 | `gifenc.LZWOptions.Alignment` | The same setting, expressed as a fixed number of bytes. Prefer `AlignmentPositions`: 512 bytes gives 139 candidates in a 71 kB video frame but only one in a 4 kB cartoon frame, so a byte count can't set a consistent search effort across an animation. |
 | `frames.Config.DisableFrameCompressibilityCheck` | The optimizer builds several transparency candidates per frame and compresses each one to find the smallest. Disabling this check saves about a third of the frame optimization time on one core, and almost nothing on ten, but makes output 2.4% larger overall and up to 31% larger on some files, so it is rarely worth it. |
 | `gifenc.Options.Concurrency` | How many LZW searches run in parallel. Frames are compressed in parallel, and when fewer frames are left than workers, as at the end of an animation or in one with few frames, a frame's search spreads over the idle ones. Defaults to `runtime.NumCPU()`. The output is identical whatever the value, and frames are still written in order. |
 | `frames.Config.Concurrency` | How many ways of drawing a frame are compared at once. Frames depend on each other, so they are still optimized one after another. On 10 cores this step takes less than half as long as on one, and four cores give most of that. Defaults to `runtime.NumCPU()`, and the output is identical whatever the value. `gifopt.Options.Concurrency` sets this and `gifenc.Options.Concurrency`. |
-| `gifenc.LZWOptions.NonGreedy`, `SmartGreedy` | One-step lookahead matching, and an extra greedy pass that keeps it in check. Both are on by default and should be set together. Together they save 0.3%, and at most about 1% on any file. Non-greedy matching on its own can compress *worse* than a plain greedy encoder; the greedy pass prevents that, and adds 0.3% of its own. To go faster, turn both off: it is three times faster than leaving them on. This is what `-O 1` does. |
+| `gifenc.LZWOptions.NonGreedy`, `SmartGreedy` | One-step lookahead matching, and trying greedy matching for each block as well. Both are on by default and should be set together. Together they save 0.3%, and at most about 1% on any file. Non-greedy matching on its own can compress *worse* than a plain greedy encoder; trying both prevents that. To go faster, turn both off: it is twice as fast as leaving them on. This is what `-O 1` does. |
 | `frames.Config.LossyTransparencyTolerance` | Worth using on GIFs made from video. On flat, cartoon-like animations it has no effect, because their palettes are too coarse for a small tolerance to match anything. Over the corpus, a tolerance of 4 saves about 1% overall (up to 20% on one video-derived file, but one file comes out 3% larger) and 8 saves 16% overall (up to 48%). The change at 4 is invisible; at 8 it is hard to see but no longer negligible. |
 | `frames.Config.LossyColorTolerance` | The setting for the smallest lossy output. Over the corpus, 4 saves 1.3%, 8 saves 18% and 16 saves 45% (up to 86%). Most of that comes from the transparency tolerance it includes: drawing in similar colors adds 1.5% at 8 and 3.8% at 16. It adds most where that tolerance finds little to do, 30% and 48% on one file with a new palette in every frame, and nothing where a palette has no two colors that close. A few files come out up to 3% larger than with the transparency tolerance alone. 8 is hard to notice; 16 loses fine texture in dark areas. Frame optimization takes about three times as long. |
 | `frames.Config.LossyMaxColors` | Over the corpus, 128 saves 11%, 64 saves 27% and 32 saves 43%, and optimization takes no longer. It works on flat animations too, where the tolerances find little to do, but does nothing for a GIF that already has fewer colors. 128 is hard to notice on most files; 32 shows bands in smooth areas. With a `LossyColorTolerance` of 8, which saves 18% alone, 128 colors save 20% and 64 save 30%. The input can already come from a lossy encoder, which chose its pixels to compress well. New colors undo that, and one such file came out 18% larger than the input at 128, so `gifopt` kept the input. |
@@ -223,7 +224,8 @@ to earlier work:
 - **Flexible dictionary reset.** The GIF89a specification lets an encoder keep using a
   full dictionary instead of clearing it immediately. flexiGIF searches for the best
   places to clear it. Nayuki's [GIF optimizer](https://www.nayuki.io/page/gif-optimizer-java)
-  described and implemented this approach earlier. This encoder also searches the places
+  described and implemented this approach earlier. This encoder starts with a coarse
+  search, then repeats it in smaller steps around the places it chose. It also searches the places
   where an encoder with a fixed reset would clear it. A GIF from a lossy encoder has
   pixels chosen to match a dictionary reset at those places, and compresses much worse
   without them.

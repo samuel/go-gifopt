@@ -252,8 +252,8 @@ func isRun(b []byte) bool {
 // rather than a clear code.
 //
 // When scan is non-nil, the block is a DP sweep candidate: every position in ends it
-// reaches is recorded in scan as a place the block could end. ends must be sorted, and its
-// last position the end of the data. Ending there cuts the last token short if need be,
+// reaches is recorded in scan as a place the block could end, and the scan stops at the last
+// one. ends must be sorted, and at least one has to be after from. Ending there cuts the last token short if need be,
 // which costs the same bits, because every prefix of a dictionary string is in the
 // dictionary too.
 //
@@ -433,13 +433,13 @@ func (e *lzwEncoder) encodeBlock(from, length int, bs *BitStream, isFinal bool, 
 
 		pos += matchLen
 
-		if maxTokens > 0 && scan != nil && len(scan.splits) > 0 && numTokens >= maxTokens {
+		if scan != nil && (nextEnd == len(ends) || maxTokens > 0 && len(scan.splits) > 0 && numTokens >= maxTokens) {
 			break
 		}
 	}
 	if scan != nil {
 		scan.tokens = numTokens
-		scan.reachedEnd = pos == n
+		scan.reachedEnd = nextEnd == len(ends)
 	}
 
 	if bs != nil {

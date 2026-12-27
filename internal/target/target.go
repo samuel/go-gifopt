@@ -48,7 +48,7 @@ func Search(ctx context.Context, g *gif.GIF, target int, cfg frames.Config, enc 
 	lzw.Progress = nil // It is for the result, not for each try.
 	estimate := lzw
 	estimate.Alignment, estimate.AlignmentPositions = 0, 16
-	estimate.NonGreedy, estimate.SmartGreedy = false, false
+	estimate.Refine, estimate.NonGreedy, estimate.SmartGreedy = false, false, false
 	s := &searcher{ctx: ctx, g: g, target: target, concurrency: enc.Concurrency, lzw: lzw, estimate: estimate}
 	found, err := s.checked(cfg)
 	if err != nil {
