@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -94,6 +95,7 @@ var allFlags = []struct {
 	{"lossy-crop", []string{"-lossy-crop", "10,20+30x40"}, func(o *options) { o.frames.LossyCrop = image.Rect(10, 20, 40, 60) }},
 	{"lossy-max-width", []string{"-lossy-max-width", "320"}, func(o *options) { o.frames.LossyMaxWidth = 320 }},
 	{"lossy-max-height", []string{"-lossy-max-height", "240"}, func(o *options) { o.frames.LossyMaxHeight = 240 }},
+	{"lossy-target-size", []string{"-lossy-target-size", "1.5K"}, func(o *options) { o.targetSize = 1536 }},
 	{"lossy-max-colors", []string{"-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyMaxColors = 64 }},
 	{"lossy-drop-frames", []string{"-lossy-drop-frames", "3"}, func(o *options) { o.frames.LossyDropFrames = 3 }},
 	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
@@ -275,6 +277,52 @@ func TestRunResizesEvenIfLarger(t *testing.T) {
 	}
 	if cfg.Width != 190 || cfg.Height != 190 {
 		t.Errorf("the result is %dx%d, want 190x190", cfg.Width, cfg.Height)
+	}
+}
+
+func TestSizeFlag(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		want int
+	}{{"1", 1}, {"500000", 500000}, {"2k", 2048}, {"500K", 512000}, {"1.5M", 1572864}, {"2m", 2097152}} {
+		var f sizeFlag
+		if err := f.Set(tc.s); err != nil || int(f) != tc.want {
+			t.Errorf("%q is %d, %v, want %d", tc.s, f, err, tc.want)
+		}
+	}
+	for _, s := range []string{"", "K", "0", "0.5", "-5", "5G", "5KB", "NaN", "Inf", "1e300", "9000M"} {
+		var f sizeFlag
+		if err := f.Set(s); err == nil {
+			t.Errorf("%q was accepted as %d", s, f)
+		}
+	}
+}
+
+func TestRunTargetSize(t *testing.T) {
+	in, data := save(t, giftest.Noise())
+	out := filepath.Join(t.TempDir(), "out.gif")
+
+	limit := len(data) / 3
+	stdout, _ := runCommand(t, 0, "-verify", "-lossy-target-size", strconv.Itoa(limit), "-o", out, in)
+	if n := len(read(t, out)); n > limit {
+		t.Errorf("wrote %d bytes, want at most %d", n, limit)
+	}
+	if !regexp.MustCompile(`Settings for .*: -lossy-max-colors 32 -lossy-max-width \d+\n`).MatchString(stdout) {
+		t.Errorf("the report lacks the settings:\n%s", stdout)
+	}
+
+	// One that fits already is optimized as usual.
+	stdout, _ = runCommand(t, 0, "-lossy-target-size", strconv.Itoa(len(data)), "-o", out, in)
+	if strings.Contains(stdout, "Settings for") {
+		t.Errorf("a file that fits was searched:\n%s", stdout)
+	}
+
+	for _, args := range [][]string{{"-lossy-target-size", "20"}, {"-lossy-target-size", "500", "-O", "0"}} {
+		out := filepath.Join(t.TempDir(), "out.gif")
+		runCommand(t, 1, append(args, "-o", out, in)...)
+		if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%v: an output file was written (stat error: %v)", args, err)
+		}
 	}
 }
 

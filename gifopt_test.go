@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"image/gif"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -172,6 +174,77 @@ func TestOptimizeResizesEvenIfLarger(t *testing.T) {
 	}
 	if cfg.Width != 190 || cfg.Height != 190 {
 		t.Errorf("the result is %dx%d, want 190x190", cfg.Width, cfg.Height)
+	}
+}
+
+func TestOptimizeTargetSize(t *testing.T) {
+	file, err := os.ReadFile("frames/testdata/R2D2 Burrito.gif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A part of it is enough, and faster.
+	var small bytes.Buffer
+	crop := &gifopt.Options{Level: gifopt.LevelFast, LossyCrop: image.Rect(180, 60, 340, 180)}
+	if err := gifopt.Optimize(t.Context(), &small, bytes.NewReader(file), crop); err != nil {
+		t.Fatal(err)
+	}
+	data := small.Bytes()
+	optimize := func(opts gifopt.Options) ([]byte, error) {
+		var out bytes.Buffer
+		err := gifopt.Optimize(t.Context(), &out, bytes.NewReader(data), &opts)
+		return out.Bytes(), err
+	}
+	for _, limit := range []int{len(data) * 2 / 3, len(data) / 4} {
+		opts := gifopt.Options{Level: gifopt.LevelFast, LossyTargetSize: limit}
+		got, err := optimize(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > limit || len(got) < limit*9/10 {
+			t.Errorf("%d bytes, want just under %d", len(got), limit)
+		}
+
+		// FitTarget has to give the settings that were used, and leave the GIF alone.
+		g, err := gifdecode.Decode(data, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := opts.FitTarget(t.Context(), g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found.LossyTargetSize != 0 || found.LossyMaxColors == 0 {
+			t.Errorf("found %+v", found)
+		}
+		var again bytes.Buffer
+		if err := gifopt.OptimizeGIF(t.Context(), &again, g, &found); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(again.Bytes(), got) {
+			t.Errorf("the settings FitTarget found give another result, of %d bytes instead of %d", again.Len(), len(got))
+		}
+	}
+
+	if got, err := optimize(gifopt.Options{LossyTargetSize: 100}); !errors.Is(err, gifopt.ErrTargetSize) || len(got) > 0 {
+		t.Errorf("wrote %d bytes, error %v", len(got), err)
+	}
+	if _, err := optimize(gifopt.Options{LossyTargetSize: -1}); err == nil {
+		t.Error("a negative size was accepted")
+	}
+}
+
+// An input that is small enough is optimized without loss, even if only the input itself fits.
+func TestOptimizeTargetSizeFits(t *testing.T) {
+	var in, out bytes.Buffer
+	if err := gifopt.OptimizeGIF(t.Context(), &in, giftest.Noise(), &gifopt.Options{Level: gifopt.LevelThorough}); err != nil {
+		t.Fatal(err)
+	}
+	opts := &gifopt.Options{Level: gifopt.LevelFast, LossyTargetSize: in.Len()}
+	if err := gifopt.Optimize(t.Context(), &out, bytes.NewReader(in.Bytes()), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), in.Bytes()) {
+		t.Errorf("got %d bytes, want the %d-byte input", out.Len(), in.Len())
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/giflimit"
+	"samuelks.com/gifopt/internal/target"
 )
 
 // Level trades encoding time for size. Every level is lossless.
@@ -56,6 +57,16 @@ type Options struct {
 	LossyTransparencyTolerance int
 	LossyForceTransparentColor bool
 
+	// LossyTargetSize makes the result have at most this many bytes, if not 0. If it is too
+	// large with the other settings, Optimize reduces LossyMaxColors, down to 32, and if that
+	// is not enough, LossyMaxWidth or LossyMaxHeight, down to a tenth of the size. It aims for
+	// just under the target, and returns ErrTargetSize if it can't reach it. Dropping frames is
+	// left to you.
+	//
+	// It takes about 3 to 12 times as long, because it tries several settings. Use FitTarget to
+	// find out which it chooses.
+	LossyTargetSize int
+
 	// MaxPixels makes Optimize return ErrTooManyPixels for a GIF with more pixels than
 	// this, counted over all its frames or, when larger, as the area they span. 0 means
 	// no limit.
@@ -76,7 +87,30 @@ type Options struct {
 // ErrTooManyPixels is returned, wrapped, for a GIF over Options.MaxPixels.
 var ErrTooManyPixels = giflimit.ErrTooManyPixels
 
-// FramesConfig returns the frame optimization settings Optimize uses.
+// ErrTargetSize is returned, wrapped, if a GIF can't be made to fit in Options.LossyTargetSize.
+var ErrTargetSize = target.ErrTargetSize
+
+// FitTarget returns o with the settings that make g fit in o.LossyTargetSize, which is then 0. g is
+// not changed. If LossyTargetSize is 0 already, it returns o as it is.
+func (o Options) FitTarget(ctx context.Context, g *gif.GIF) (Options, error) {
+	if o.LossyTargetSize == 0 {
+		return o, nil
+	}
+	encOpts, err := o.EncoderOptions()
+	if err != nil {
+		return o, err
+	}
+	cfg, err := target.Search(ctx, g, o.LossyTargetSize, o.FramesConfig(), encOpts)
+	if err != nil {
+		return o, fmt.Errorf("gifopt: %w", err)
+	}
+	o.LossyMaxColors, o.LossyMaxWidth, o.LossyMaxHeight = cfg.LossyMaxColors, cfg.LossyMaxWidth, cfg.LossyMaxHeight
+	o.LossyTargetSize = 0
+	return o, nil
+}
+
+// FramesConfig returns the frame optimization settings Optimize uses, before it changes any to
+// reach LossyTargetSize.
 func (o Options) FramesConfig() frames.Config {
 	return frames.Config{
 		LossyCrop:                  o.LossyCrop,
@@ -136,17 +170,20 @@ func Optimize(ctx context.Context, w io.Writer, r io.Reader, opts *Options) erro
 	if err != nil {
 		return fmt.Errorf("gifopt: reading: %w", err)
 	}
-	var maxPixels int
+	var o Options
 	if opts != nil {
-		maxPixels = opts.MaxPixels
+		o = *opts
 	}
-	g, err := gifdecode.Decode(in, maxPixels)
+	g, err := gifdecode.Decode(in, o.MaxPixels)
 	if err != nil {
 		return fmt.Errorf("gifopt: decoding: %w", err)
 	}
+	if target.Fits(len(in), o.LossyTargetSize, o.FramesConfig()) {
+		o.LossyTargetSize = 0
+	}
 	width, height := gifcanvas.Size(g)
 	var out bytes.Buffer
-	if err := OptimizeGIF(ctx, &out, g, opts); err != nil {
+	if err := OptimizeGIF(ctx, &out, g, &o); err != nil {
 		return err
 	}
 	result := out.Bytes()
@@ -169,6 +206,10 @@ func OptimizeGIF(ctx context.Context, w io.Writer, g *gif.GIF, opts *Options) er
 	var o Options
 	if opts != nil {
 		o = *opts
+	}
+	o, err := o.FitTarget(ctx, g)
+	if err != nil {
+		return err
 	}
 	encOpts, err := o.EncoderOptions()
 	if err != nil {

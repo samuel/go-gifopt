@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"samuelks.com/gifopt"
@@ -23,6 +24,7 @@ import (
 	"samuelks.com/gifopt/gifenc"
 	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
+	"samuelks.com/gifopt/internal/target"
 )
 
 // -O 0 is a CLI-only baseline; 1 to 3 are the library's levels.
@@ -93,6 +95,7 @@ type settings struct {
 	lzw            gifenc.LZWOptions
 	concurrency    int
 	verify         bool
+	targetSize     int // 0 for none
 }
 
 // options is a parsed command line.
@@ -130,6 +133,32 @@ func (c *cropFlag) Set(s string) error {
 
 // maxCoordinate is the largest width or height of a GIF.
 const maxCoordinate = math.MaxUint16
+
+// sizeFlag is a flag.Value for a number of bytes, with an optional K or M.
+type sizeFlag int
+
+func (f *sizeFlag) String() string {
+	if *f == 0 {
+		return ""
+	}
+	return strconv.Itoa(int(*f))
+}
+
+func (f *sizeFlag) Set(s string) error {
+	number, unit := s, 1.0
+	switch {
+	case strings.HasSuffix(s, "K"), strings.HasSuffix(s, "k"):
+		number, unit = s[:len(s)-1], 1<<10
+	case strings.HasSuffix(s, "M"), strings.HasSuffix(s, "m"):
+		number, unit = s[:len(s)-1], 1<<20
+	}
+	v, err := strconv.ParseFloat(number, 64)
+	if err != nil || !(v*unit >= 1 && v*unit <= math.MaxInt32) {
+		return errors.New("want a number of bytes, such as 500000, 500K or 1.5M")
+	}
+	*f = sizeFlag(v * unit)
+	return nil
+}
 
 // parseArgs returns nil options and an exit code if there is nothing to run, after
 // writing the reason to stderr.
@@ -176,6 +205,12 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lossyTolerance := flags.Int("lossy-transparency-tolerance", 0,
 		"LOSSY: leave a pixel unpainted when the canvas already shows a color within this many steps per channel (0=off). "+
 			"Mainly helps GIFs made from video: 4 is hard to notice, 8 saves much more but is visible side by side")
+
+	var lossyTargetSize sizeFlag
+	flags.Var(&lossyTargetSize, "lossy-target-size",
+		"LOSSY: fit the result in this many `bytes`, such as 500000, 500K (1024 bytes each) or 1.5M. "+
+			"Reduces colors first, down to 32, and then scales down. Works with the other settings, "+
+			"takes about 3 to 12 times as long, and fails if the result can't get that small")
 
 	maxPixels := flags.Int("max-pixels", 0,
 		"refuse a GIF with more pixels than this, counted over all frames or as the area they span (0=no limit)")
@@ -249,6 +284,11 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		return nil, 1
 	}
 
+	if lossyTargetSize != 0 && !optimizeFrames {
+		printf("error: -lossy-target-size needs -O 1 or higher\n")
+		return nil, 1
+	}
+
 	// Explicitly set flags override the level. Visit visits only flags that were
 	// set.
 	flags.Visit(func(f *flag.Flag) {
@@ -307,6 +347,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			lzw:            lzwOpts,
 			concurrency:    *concurrency,
 			verify:         *verify,
+			targetSize:     int(lossyTargetSize),
 		},
 	}, 0
 }
@@ -337,6 +378,15 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 	}
 	printf("        %s  |  %d frame(s)  |  %dx%d\n",
 		fmtBytes(originalSize), len(g.Image), g.Config.Width, g.Config.Height)
+
+	if cfg.targetSize != 0 && !target.Fits(originalSize, cfg.targetSize, cfg.frames) {
+		found, err := target.Search(ctx, g, cfg.targetSize, cfg.frames, gifenc.Options{LZW: &cfg.lzw, Concurrency: cfg.concurrency})
+		if err != nil {
+			return fmt.Errorf("%s: %w", inputPath, err)
+		}
+		printf("\nSettings for %s:%s\n", fmtBytes(cfg.targetSize), changedFlags(cfg.frames, found))
+		cfg.frames = found
+	}
 
 	// Decode a separate copy, since optimization modifies g in place.
 	var reference *gif.GIF
@@ -512,6 +562,27 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 		printf("Output: %s\n\n", outPath)
 	}
 	return nil
+}
+
+// changedFlags returns the flags for what target.Search changed.
+func changedFlags(before, after frames.Config) string {
+	var s strings.Builder
+	for _, f := range []struct {
+		name          string
+		before, after int
+	}{
+		{"lossy-max-colors", before.LossyMaxColors, after.LossyMaxColors},
+		{"lossy-max-width", before.LossyMaxWidth, after.LossyMaxWidth},
+		{"lossy-max-height", before.LossyMaxHeight, after.LossyMaxHeight},
+	} {
+		if f.before != f.after {
+			fmt.Fprintf(&s, " -%s %d", f.name, f.after)
+		}
+	}
+	if s.Len() == 0 {
+		return " no change needed"
+	}
+	return s.String()
 }
 
 // resized reports whether g's screen is not width x height. The input can't take its place then.
