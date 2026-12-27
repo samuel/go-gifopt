@@ -174,8 +174,8 @@ as skipping `frames.Optimize`. The finer-grained settings:
 | `gifopt.Options.LossyTargetSize` | Results usually use 97% to 100% of the target, and at least 90% in tests on the corpus. It takes about 3 to 12 times as long, since it tries several settings. |
 
 For reference, on a local corpus of 18 GIFs (29.4 MB in total, mostly files from the
-web that were already optimized), the full pipeline writes 28.6 MB. Writing the same
-optimized frames with `image/gif` produces 29.4 MB.
+web that were already optimized), the full pipeline writes 28.5 MB. Writing the same
+optimized frames with `image/gif` produces 29.3 MB.
 
 Packages
 --------
