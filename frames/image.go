@@ -199,9 +199,6 @@ func paddedPaletteLen(n int) int {
 // matchImagePalettes tries to build one global palette for every image. Colors are
 // numbered in first-use order; numbering them by how many frames use each one was
 // measured and came out no better.
-//
-// TODO: an optional threshold to merge similar colors, though requantizing the
-// palette is probably the better way to go further.
 func matchImagePalettes(ims []*image.Paletted, unusedColor color.Color) {
 	colorMap := make(map[color.Color]int)
 	var colors []color.Color
