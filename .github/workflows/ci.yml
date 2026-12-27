@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -22,7 +22,35 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
-      - run: go test -race -timeout 30m ./...
+
+  # The frames tests take most of the time, so they are split into jobs that take about
+  # as long. The last of them skips what the others run, so it covers anything new.
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frames corpus 1
+            args: ./frames -run "$CORPUS/^($CORPUS_1)"
+          - name: frames corpus 2
+            args: ./frames -run "$CORPUS/^($CORPUS_2)"
+          - name: other frames tests
+            args: ./frames -skip "$CORPUS/^($CORPUS_1|$CORPUS_2)"
+          - name: other packages
+            args: $(go list ./... | grep -v '/frames$')
+    env:
+      CORPUS: ^TestOptimizeIsLosslessCorpus$
+      # How the names of the files begin.
+      CORPUS_1: spiderman|R2D2
+      CORPUS_2: Deal|You_Win|Stop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -race -timeout 30m ${{ matrix.args }}
 
   lint:
     runs-on: ubuntu-latest
