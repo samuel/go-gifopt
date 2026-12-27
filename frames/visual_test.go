@@ -90,6 +90,10 @@ var configs = []struct {
 	// These have to come out as frames.Reference changes the input.
 	{name: "lossy-max-colors", cfg: frames.Config{LossyMaxColors: 4}},
 	{name: "lossy-max-colors-mixed", cfg: frames.Config{LossyMaxColors: 32, LossyColorTolerance: 12}, tolerance: 12},
+	{name: "lossy-dither", cfg: frames.Config{LossyMaxColors: 4, LossyDither: true}},
+	{name: "lossy-dither-mixed", cfg: frames.Config{
+		LossyMaxWidth: 12, LossyMaxColors: 8, LossyDither: true, LossyDropFrames: 3, LossyColorTolerance: 12,
+	}, tolerance: 12},
 	{name: "lossy-drop-frames", cfg: frames.Config{LossyDropFrames: 2}},
 	{name: "lossy-drop-frames-mixed", cfg: frames.Config{LossyDropFrames: 3, LossyMaxColors: 16, LossyColorTolerance: 12}, tolerance: 12},
 	{name: "lossy-crop", cfg: frames.Config{LossyCrop: image.Rect(1, 1, 14, 11)}},

@@ -160,7 +160,7 @@ func TestReduceColorsCanceled(t *testing.T) {
 // Every color table has to fit the limit, transparent entry included.
 func TestOptimizeMaxColorsTableSize(t *testing.T) {
 	for _, f := range giftest.Fixtures() {
-		for _, cfg := range []Config{{LossyMaxColors: 4}, {LossyMaxColors: 8, LossyColorTolerance: 5}} {
+		for _, cfg := range []Config{{LossyMaxColors: 4}, {LossyMaxColors: 8, LossyColorTolerance: 5}, {LossyMaxColors: 4, LossyDither: true}} {
 			g := f.GIF()
 			if err := Optimize(t.Context(), g, cfg); err != nil {
 				t.Fatal(err)

@@ -91,6 +91,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.IntVar(&cfg.LossyMaxWidth, "lossy-max-width", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyMaxHeight, "lossy-max-height", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyMaxColors, "lossy-max-colors", 0, "see gifopt; not used by O0")
+	flags.BoolVar(&cfg.LossyDither, "lossy-dither", false, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyDropFrames, "lossy-drop-frames", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyColorTolerance, "lossy-color-tolerance", 0, "see gifopt; not used by O0")
 	flags.IntVar(&cfg.LossyTransparencyTolerance, "lossy-transparency-tolerance", 0, "see gifopt; not used by O0")

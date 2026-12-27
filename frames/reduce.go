@@ -24,9 +24,10 @@ const minReducedColors = 2
 // the color tables of the result have at most n entries once optimized.
 //
 // All frames get the same colors, chosen by how many pixels show each one over the whole
-// animation, though a color shown by few still counts for something. A color becomes the closest of them wherever it appears, without dithering, so
-// what doesn't change from one frame to the next still doesn't. Frames whose differences
-// disappear are left for Optimize to merge.
+// animation, though a color shown by few still counts for something. A color becomes the closest
+// of them wherever it appears, without dithering (see DitherColors), so what doesn't change from
+// one frame to the next still doesn't. Frames whose differences disappear are left for Optimize
+// to merge.
 //
 // Only palettes are replaced; pixels, timing and transparency stay as they are. Reducing the
 // colors of a GIF again with the same n does nothing.
@@ -35,25 +36,8 @@ const minReducedColors = 2
 //
 // If ctx is done first, it returns ctx.Err() and leaves g alone, as with any error.
 func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
-	if err := validate(g); err != nil {
-		return err
-	}
-	if n < minReducedColors || n > maxColors {
-		return errColorLimit(n)
-	}
-
-	counts, err := shownColors(ctx, gifcanvas.Frames(g, visibleBounds(g)))
-	if err != nil {
-		return err
-	}
-	if len(g.Image) > 1 || usesTransparency(g.Image) {
-		n--
-	}
-	if len(counts) <= n {
-		return nil
-	}
-	chosen, err := chooseColors(ctx, weighColors(counts), n)
-	if err != nil {
+	chosen, err := chooseShownColors(ctx, g, n)
+	if err != nil || chosen == nil {
 		return err
 	}
 
@@ -79,6 +63,38 @@ func ReduceColors(ctx context.Context, g *gif.GIF, n int) error {
 	return nil
 }
 
+// chooseShownColors returns the colors to use for g to show at most n, not counting transparency.
+// It returns nil if g already shows no more than that.
+func chooseShownColors(ctx context.Context, g *gif.GIF, n int) ([][3]int32, error) {
+	if err := validate(g); err != nil {
+		return nil, err
+	}
+	if n < minReducedColors || n > maxColors {
+		return nil, errColorLimit(n)
+	}
+
+	counts, err := shownColors(ctx, gifcanvas.Frames(g, visibleBounds(g)))
+	if err != nil {
+		return nil, err
+	}
+	if reservesTransparency(g) {
+		n--
+	}
+	if len(counts) <= n {
+		return nil, nil
+	}
+	return chooseColors(ctx, weighColors(counts), n)
+}
+
+// reservesTransparency reports whether transparency counts as one of the colors of g.
+func reservesTransparency(g *gif.GIF) bool {
+	return len(g.Image) > 1 || usesTransparency(g.Image)
+}
+
+func opaque(c [3]int32) color.RGBA {
+	return color.RGBA{R: uint8(c[0]), G: uint8(c[1]), B: uint8(c[2]), A: 255}
+}
+
 // replacementColors remembers which color replaces another.
 type replacementColors map[color.RGBA]color.RGBA
 
@@ -87,7 +103,7 @@ func (r replacementColors) get(c color.RGBA, chosen [][3]int32) color.RGBA {
 	replacement, ok := r[c]
 	if !ok {
 		k := nearestColor(chosen, [3]int32{int32(c.R), int32(c.G), int32(c.B)})
-		replacement = color.RGBA{R: uint8(chosen[k][0]), G: uint8(chosen[k][1]), B: uint8(chosen[k][2]), A: 255}
+		replacement = opaque(chosen[k])
 		r[c] = replacement
 	}
 	return replacement

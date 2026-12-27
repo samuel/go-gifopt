@@ -196,6 +196,9 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lossyMaxColors := flags.Int("lossy-max-colors", 0,
 		"LOSSY: reduce the whole animation to at most this many colors, 2 to 256, counting transparency as one (0=off). "+
 			"128 is hard to notice on most GIFs, 32 shows bands in smooth areas. Works with the tolerances")
+	lossyDither := flags.Bool("lossy-dither", false,
+		"LOSSY: with -lossy-max-colors or -lossy-target-size, mix colors in a fine pattern to hide the bands "+
+			"that few colors leave in smooth areas. Makes files somewhat larger")
 	lossyDropFrames := flags.Int("lossy-drop-frames", 0,
 		"LOSSY: drop one of every this many frames, 2 or more, and show the one before it for longer (0=off). "+
 			"2 halves the frame rate, 4 is much less noticeable")
@@ -250,7 +253,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"compare the result's rendering against the input and fail on any visual difference "+
 			"(with a tolerance, on any pixel off by more than that). "+
 			"The result is compared to the input after -lossy-crop, -lossy-max-width, -lossy-max-height, "+
-			"-lossy-max-colors and -lossy-drop-frames, so it does not check what those do")
+			"-lossy-max-colors, -lossy-dither and -lossy-drop-frames, so it does not check what those do")
 
 	output := flags.String("o", "", "output file (default: <input>_opt.gif; use - for stdout)")
 
@@ -292,6 +295,11 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		return nil, 1
 	}
 
+	if *lossyDither && *lossyMaxColors == 0 && lossyTargetSize == 0 {
+		printf("error: -lossy-dither needs -lossy-max-colors or -lossy-target-size\n")
+		return nil, 1
+	}
+
 	// Explicitly set flags override the level. Visit visits only flags that were
 	// set.
 	flags.Visit(func(f *flag.Flag) {
@@ -312,6 +320,8 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.LossyMaxHeight = *lossyMaxHeight
 		case "lossy-max-colors":
 			animCfg.LossyMaxColors = *lossyMaxColors
+		case "lossy-dither":
+			animCfg.LossyDither = *lossyDither
 		case "lossy-drop-frames":
 			animCfg.LossyDropFrames = *lossyDropFrames
 		case "lossy-color-tolerance":
@@ -416,7 +426,11 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 			steps = append(steps, fmt.Sprintf("scaled to %dx%d", reference.Config.Width, reference.Config.Height))
 		}
 		if n := cfg.frames.LossyMaxColors; n != 0 {
-			steps = append(steps, fmt.Sprintf("reduced to %d colors", n))
+			step := fmt.Sprintf("reduced to %d colors", n)
+			if cfg.frames.LossyDither {
+				step += " with dithering"
+			}
+			steps = append(steps, step)
 		}
 		if n := cfg.frames.LossyDropFrames; n != 0 {
 			steps = append(steps, fmt.Sprintf("without one of every %d frames", n))

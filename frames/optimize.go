@@ -59,6 +59,10 @@ type Config struct {
 	// ReduceColors. The other settings then apply to the result, so a tolerance comes on top
 	// of the change this makes. Off (0) by default.
 	LossyMaxColors int
+	// LossyDither permits mixing colors in a fine pattern where LossyMaxColors leaves none that
+	// is close, which hides bands in smooth areas; see DitherColors. It does nothing on its
+	// own. Off by default.
+	LossyDither bool
 	// LossyDropFrames, 2 or more, permits dropping one of every this many frames; see
 	// DropFrames. Off (0) by default.
 	LossyDropFrames int
@@ -96,7 +100,7 @@ func (c *Config) validate() error {
 
 // Reference changes g to what the result of Optimize with cfg has to look like: exactly, or
 // within the tolerances if there are any. It does what LossyCrop, LossyMaxWidth,
-// LossyMaxHeight, LossyMaxColors and LossyDropFrames ask for, in that order, and nothing if none
+// LossyMaxHeight, LossyMaxColors with LossyDither, and LossyDropFrames ask for, in that order, and nothing if none
 // is set. Optimize does the same first.
 func Reference(ctx context.Context, g *gif.GIF, cfg Config) error {
 	if err := cfg.validate(); err != nil {
@@ -113,7 +117,11 @@ func Reference(ctx context.Context, g *gif.GIF, cfg Config) error {
 		}
 	}
 	if cfg.LossyMaxColors != 0 {
-		if err := ReduceColors(ctx, g, cfg.LossyMaxColors); err != nil {
+		reduce := ReduceColors
+		if cfg.LossyDither {
+			reduce = DitherColors
+		}
+		if err := reduce(ctx, g, cfg.LossyMaxColors); err != nil {
 			return err
 		}
 	}

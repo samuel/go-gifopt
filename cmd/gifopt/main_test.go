@@ -97,6 +97,7 @@ var allFlags = []struct {
 	{"lossy-max-height", []string{"-lossy-max-height", "240"}, func(o *options) { o.frames.LossyMaxHeight = 240 }},
 	{"lossy-target-size", []string{"-lossy-target-size", "1.5K"}, func(o *options) { o.targetSize = 1536 }},
 	{"lossy-max-colors", []string{"-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyMaxColors = 64 }},
+	{"lossy-dither", []string{"-lossy-dither", "-lossy-max-colors", "64"}, func(o *options) { o.frames.LossyDither, o.frames.LossyMaxColors = true, 64 }},
 	{"lossy-drop-frames", []string{"-lossy-drop-frames", "3"}, func(o *options) { o.frames.LossyDropFrames = 3 }},
 	{"lossy-color-tolerance", []string{"-lossy-color-tolerance", "4"}, func(o *options) { o.frames.LossyColorTolerance = 4 }},
 	{"lossy-transparency-tolerance", []string{"-lossy-transparency-tolerance", "4"}, func(o *options) { o.frames.LossyTransparencyTolerance = 4 }},
@@ -369,6 +370,7 @@ func TestRunWritesNothingOnFailure(t *testing.T) {
 		{"crop", []string{"-lossy-crop", "5000,0+10x10"}, "cannot crop to"},
 		{"max width", []string{"-lossy-max-width", "-1"}, "cannot scale to at most -1x0"},
 		{"max colors", []string{"-lossy-max-colors", "1"}, "cannot reduce to 1 colors"},
+		{"dither alone", []string{"-lossy-dither"}, "-lossy-dither needs -lossy-max-colors"},
 		{"drop frames", []string{"-lossy-drop-frames", "1"}, "cannot drop one of every 1 frames"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,6 +396,7 @@ func TestRunVerifyLossy(t *testing.T) {
 		{[]string{"-lossy-color-tolerance", "9"}, "of the 9 allowed"},
 		{[]string{"-lossy-color-tolerance", "4", "-lossy-transparency-tolerance", "7"}, "of the 7 allowed"},
 		{[]string{"-lossy-max-colors", "16"}, "no visual differences, compared to the input reduced to 16 colors"},
+		{[]string{"-lossy-max-colors", "16", "-lossy-dither"}, "reduced to 16 colors with dithering"},
 		{[]string{"-lossy-max-colors", "64", "-lossy-color-tolerance", "9"}, "of the 9 allowed"},
 		{[]string{"-lossy-drop-frames", "2"}, "no visual differences, compared to the input without one of every 2 frames"},
 		{[]string{"-lossy-drop-frames", "2", "-lossy-max-colors", "16"}, "reduced to 16 colors and without one of every 2 frames"},

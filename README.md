@@ -70,6 +70,7 @@ gifopt -verify animation.gif     # writes animation_opt.gif
 gifopt -O 3 animation.gif        # 3 times slower, about 0.07% smaller
 gifopt -lossy-color-tolerance 8 animation.gif  # smaller, with slightly wrong colors
 gifopt -lossy-max-colors 64 animation.gif      # smaller, with fewer colors
+gifopt -lossy-max-colors 32 -lossy-dither animation.gif  # even fewer, with a pattern instead of bands
 gifopt -lossy-drop-frames 4 animation.gif      # smaller, without every fourth frame
 gifopt -lossy-max-width 320 animation.gif      # scaled down to 320 pixels wide
 gifopt -lossy-crop 10,20+300x200 animation.gif # only the 300x200 pixels from 10,20
@@ -114,7 +115,10 @@ their names:
   the row, so gradients keep their average color instead of turning into streaks.
 - `frames.Config.LossyMaxColors`: first reduces the whole animation to at most N colors,
   replacing each color with the closest one that is left. There is no limit on how far off
-  a color can be, and no dithering, which would compress worse and flicker.
+  a color can be.
+- `frames.Config.LossyDither`: with the previous setting, mixes two of the colors in a fine
+  pattern where none is close, which hides bands in smooth areas. The pattern stays in place
+  from frame to frame, so still areas don't flicker.
 - `frames.Config.LossyDropFrames`: drops one of every N frames and shows the one before it
   for longer, so the others still appear at the same time. Of every N, the one shown for the
   shortest time goes, which keeps frames the animation pauses on.
@@ -169,6 +173,7 @@ as skipping `frames.Optimize`. The finer-grained settings:
 | `frames.Config.LossyTransparencyTolerance` | Worth using on GIFs made from video. On flat, cartoon-like animations it has no effect, because their palettes are too coarse for a small tolerance to match anything. Over the corpus, a tolerance of 4 saves about 1% overall (up to 20% on one video-derived file, but one file comes out 3% larger) and 8 saves 16% overall (up to 48%). The change at 4 is invisible; at 8 it is hard to see but no longer negligible. |
 | `frames.Config.LossyColorTolerance` | The setting for the smallest lossy output. Over the corpus, 4 saves 1.3%, 8 saves 18% and 16 saves 45% (up to 86%). Most of that comes from the transparency tolerance it includes: drawing in similar colors adds 1.5% at 8 and 3.8% at 16. It adds most where that tolerance finds little to do, 30% and 48% on one file with a new palette in every frame, and nothing where a palette has no two colors that close. A few files come out up to 3% larger than with the transparency tolerance alone. 8 is hard to notice; 16 loses fine texture in dark areas. Frame optimization takes about three times as long. |
 | `frames.Config.LossyMaxColors` | Over the corpus, 128 saves 11%, 64 saves 27% and 32 saves 43%, and optimization takes no longer. It works on flat animations too, where the tolerances find little to do, but does nothing for a GIF that already has fewer colors. 128 is hard to notice on most files; 32 shows bands in smooth areas. With a `LossyColorTolerance` of 8, which saves 18% alone, 128 colors save 20% and 64 save 30%. The input can already come from a lossy encoder, which chose its pixels to compress well. New colors undo that, and one such file came out 18% larger than the input at 128, so `gifopt` kept the input. |
+| `frames.Config.LossyDither` | For smooth areas at low `LossyMaxColors`, where bands stand out. The pattern shows up close. Over the corpus, files get 5% larger at 128 colors, 7% at 64, 9% at 32 and 14% at 16, and up to 27% on one flat animation at 32. Spending the same bytes on more colors instead gives about the same average error, so use it if bands bother you more than a fine texture. |
 | `frames.Config.LossyDropFrames` | Over the corpus, 2 saves 43% and 4 saves 21%. That is less than the share of frames dropped, because the frames that are left differ more from each other. Motion gets less smooth: 2 halves the frame rate, which shows in anything but slow animations. It combines with the other settings. |
 | `frames.Config.LossyMaxWidth`, `LossyMaxHeight` | The largest savings if the animation is shown small anyway. Over the corpus, whose files are 120 to 640 pixels wide, a width of 320 saves 36% and 240 saves 64%. Scaling a GIF down only a little can make it larger, because averaging blurs pixels that compressed well: one file from a lossy encoder grew 17% going from 370 to 320 pixels. With `LossyMaxColors` at 128 as well, it came out 5% smaller than the input. |
 | `gifopt.Options.LossyTargetSize` | Results usually use 97% to 100% of the target, and at least 90% in tests on the corpus. It takes about 3 to 12 times as long, since it tries several settings. |

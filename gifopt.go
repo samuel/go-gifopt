@@ -52,6 +52,7 @@ type Options struct {
 	LossyMaxWidth              int
 	LossyMaxHeight             int
 	LossyMaxColors             int
+	LossyDither                bool
 	LossyDropFrames            int
 	LossyColorTolerance        int
 	LossyTransparencyTolerance int
@@ -117,6 +118,7 @@ func (o Options) FramesConfig() frames.Config {
 		LossyMaxWidth:              o.LossyMaxWidth,
 		LossyMaxHeight:             o.LossyMaxHeight,
 		LossyMaxColors:             o.LossyMaxColors,
+		LossyDither:                o.LossyDither,
 		LossyDropFrames:            o.LossyDropFrames,
 		LossyColorTolerance:        o.LossyColorTolerance,
 		LossyTransparencyTolerance: o.LossyTransparencyTolerance,
