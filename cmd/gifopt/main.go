@@ -11,49 +11,43 @@ import (
 	"image"
 	"image/gif"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
-	"samuelks.com/gifopt"
 	"samuelks.com/gifopt/frames"
 	"samuelks.com/gifopt/gifdiff"
 	"samuelks.com/gifopt/gifenc"
+	"samuelks.com/gifopt/gifoptflag"
 	"samuelks.com/gifopt/internal/gifcanvas"
 	"samuelks.com/gifopt/internal/gifdecode"
 	"samuelks.com/gifopt/internal/target"
 )
 
-// -O 0 is a CLI-only baseline; 1 to 3 are the library's levels.
-const (
-	levelRepack   = 0 // no frame optimization, minimum search
-	levelDefault  = int(gifopt.LevelBalanced)
-	levelThorough = int(gifopt.LevelThorough)
-)
+// reencodeOnlyLZW returns the settings for -reencode-only, the least search there is.
+func reencodeOnlyLZW() gifenc.LZWOptions {
+	opts := gifenc.DefaultLZWOptions()
+	opts.AlignmentPositions = 1
+	opts.Refine = false
+	opts.NonGreedy = false
+	opts.SmartGreedy = false
+	return opts
+}
 
-// settingsForLevel maps -O to settings. Level 0 re-encodes the frames unchanged, as a
-// baseline for measuring the frame optimizer. Levels 1 to 3 are gifopt's levels.
-func settingsForLevel(level int) (optimizeFrames bool, lzwOpts gifenc.LZWOptions, err error) {
-	if level == levelRepack {
-		lzwOpts = gifenc.DefaultLZWOptions()
-		lzwOpts.AlignmentPositions = 1
-		lzwOpts.Refine = false
-		lzwOpts.NonGreedy = false
-		lzwOpts.SmartGreedy = false
-		return false, lzwOpts, nil
+// checkReencodeOnly returns an error if a flag was set that has no effect with
+// -reencode-only.
+func checkReencodeOnly(flags *flag.FlagSet) error {
+	var names []string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "O" || strings.HasPrefix(f.Name, "lossy-") || strings.HasPrefix(f.Name, "disable-") {
+			names = append(names, "-"+f.Name)
+		}
+	})
+	if len(names) == 0 {
+		return nil
 	}
-	if level < levelRepack || level > levelThorough {
-		return false, lzwOpts, fmt.Errorf("unknown optimization level %d, want %d to %d",
-			level, levelRepack, levelThorough)
-	}
-	encOpts, err := gifopt.Options{Level: gifopt.Level(level)}.EncoderOptions()
-	if err != nil {
-		return false, lzwOpts, err
-	}
-	return true, *encOpts.LZW, nil
+	return fmt.Errorf("-reencode-only does not work with %s", strings.Join(names, ", "))
 }
 
 // resolvedConcurrency mirrors how frames.Optimize and gifenc.EncodeAll read the option.
@@ -107,60 +101,6 @@ type options struct {
 	output string // empty means a name derived from each input
 }
 
-// cropFlag is a flag.Value for a part of the screen, written as X,Y+WxH.
-type cropFlag image.Rectangle
-
-func (c *cropFlag) String() string {
-	r := image.Rectangle(*c)
-	if r == (image.Rectangle{}) {
-		return ""
-	}
-	return fmt.Sprintf("%d,%d+%dx%d", r.Min.X, r.Min.Y, r.Dx(), r.Dy())
-}
-
-func (c *cropFlag) Set(s string) error {
-	var x, y, w, h int
-	// The rest catches anything after the height.
-	var rest string
-	if n, _ := fmt.Sscanf(s, "%d,%d+%dx%d%s", &x, &y, &w, &h, &rest); n != 4 {
-		return errors.New("want X,Y+WxH, such as 10,20+300x200")
-	}
-	if x < 0 || y < 0 || w <= 0 || h <= 0 || x > maxCoordinate || y > maxCoordinate || w > maxCoordinate || h > maxCoordinate {
-		return fmt.Errorf("want X and Y from 0 and W and H from 1, up to %d", maxCoordinate)
-	}
-	*c = cropFlag(image.Rect(x, y, x+w, y+h))
-	return nil
-}
-
-// maxCoordinate is the largest width or height of a GIF.
-const maxCoordinate = math.MaxUint16
-
-// sizeFlag is a flag.Value for a number of bytes, with an optional K or M.
-type sizeFlag int
-
-func (f *sizeFlag) String() string {
-	if *f == 0 {
-		return ""
-	}
-	return strconv.Itoa(int(*f))
-}
-
-func (f *sizeFlag) Set(s string) error {
-	number, unit := s, 1.0
-	switch {
-	case strings.HasSuffix(s, "K"), strings.HasSuffix(s, "k"):
-		number, unit = s[:len(s)-1], 1<<10
-	case strings.HasSuffix(s, "M"), strings.HasSuffix(s, "m"):
-		number, unit = s[:len(s)-1], 1<<20
-	}
-	v, err := strconv.ParseFloat(number, 64)
-	if err != nil || !(v*unit >= 1 && v*unit <= math.MaxInt32) {
-		return errors.New("want a number of bytes, such as 500000, 500K or 1.5M")
-	}
-	*f = sizeFlag(v * unit)
-	return nil
-}
-
 // parseArgs returns nil options and an exit code if there is nothing to run, after
 // writing the reason to stderr.
 func parseArgs(args []string, stderr io.Writer) (*options, int) {
@@ -170,11 +110,10 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		fmt.Fprintf(stderr, format, args...) //nolint:errcheck // there is nowhere left to report to
 	}
 
-	level := flags.Int("O", levelDefault,
-		"optimization level: 0=re-encode only, 1=fast, 2=balanced, 3=thorough. "+
-			"Compared to level 3, output is typically about 0.2% larger at level 2 (11x faster), "+
-			"1% larger at level 1 (40x faster) and 2% larger at level 0. "+
-			"Flags set explicitly override the level")
+	libFlags := gifoptflag.Register(flags)
+	reencodeOnly := flags.Bool("reencode-only", false,
+		"don't optimize frames and compress with the least search, as a baseline to compare to. "+
+			"The -lzw-* flags still apply; -O, -lossy-* and -disable-* don't work with it")
 
 	// Frame optimization flags
 	disableCompressCheck := flags.Bool("disable-compress-check", false,
@@ -183,38 +122,6 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		"don't make pixels that are unchanged from the previous frame transparent")
 	disableDisposalSelection := flags.Bool("disable-disposal-selection", false,
 		"don't try clearing or undoing the previous frame (DisposalBackground, DisposalPrevious) to save space; clears the animation needs are still used")
-	lossyForceTransparent := flags.Bool("lossy-force-transparent", false,
-		"LOSSY: when a frame uses all 256 palette entries, free one for transparency by remapping the least-used color to the nearest other color")
-	var lossyCrop cropFlag
-	flags.Var(&lossyCrop, "lossy-crop",
-		"LOSSY: keep only the part of the screen given as `X,Y+WxH`, such as 10,20+300x200. "+
-			"What reaches past the edges is ignored")
-	lossyMaxWidth := flags.Int("lossy-max-width", 0,
-		"LOSSY: scale down to at most this width, keeping the proportions (0=off). Applies after -lossy-crop")
-	lossyMaxHeight := flags.Int("lossy-max-height", 0,
-		"LOSSY: scale down to at most this height, keeping the proportions (0=off). Applies after -lossy-crop")
-	lossyMaxColors := flags.Int("lossy-max-colors", 0,
-		"LOSSY: reduce the whole animation to at most this many colors, 2 to 256, counting transparency as one (0=off). "+
-			"128 is hard to notice on most GIFs, 32 shows bands in smooth areas. Works with the tolerances")
-	lossyDither := flags.Bool("lossy-dither", false,
-		"LOSSY: with -lossy-max-colors or -lossy-target-size, mix colors in a fine pattern to hide the bands "+
-			"that few colors leave in smooth areas. Makes files somewhat larger")
-	lossyDropFrames := flags.Int("lossy-drop-frames", 0,
-		"LOSSY: drop one of every this many frames, 2 or more, and show the one before it for longer (0=off). "+
-			"2 halves the frame rate, 4 is much less noticeable")
-	lossyColor := flags.Int("lossy-color-tolerance", 0,
-		"LOSSY: draw a pixel in another palette color within this many steps per channel of the right one where that "+
-			"compresses better (0=off). Implies -lossy-transparency-tolerance of at least the same value. "+
-			"8 is hard to notice, 16 loses fine detail")
-	lossyTolerance := flags.Int("lossy-transparency-tolerance", 0,
-		"LOSSY: leave a pixel unpainted when the canvas already shows a color within this many steps per channel (0=off). "+
-			"Mainly helps GIFs made from video: 4 is hard to notice, 8 saves much more but is visible side by side")
-
-	var lossyTargetSize sizeFlag
-	flags.Var(&lossyTargetSize, "lossy-target-size",
-		"LOSSY: fit the result in this many `bytes`, such as 500000, 500K (1024 bytes each) or 1.5M. "+
-			"Reduces colors first, down to 32, and then scales down. Works with the other settings, "+
-			"takes about 3 to 12 times as long, and fails if the result can't get that small")
 
 	maxPixels := flags.Int("max-pixels", 0,
 		"refuse a GIF with more pixels than this, counted over all frames or as the area they span (0=no limit)")
@@ -246,9 +153,6 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 	lzwNoClearCode := flags.Bool("lzw-no-clear-code", !defLZW.StartWithClearCode,
 		"omit the initial LZW clear code (not recommended; most decoders require it)")
 
-	concurrency := flags.Int("concurrency", 0,
-		"number of parallel workers (0 = runtime.NumCPU(), 1 = sequential)")
-
 	verify := flags.Bool("verify", false,
 		"compare the result's rendering against the input and fail on any visual difference "+
 			"(with a tolerance, on any pixel off by more than that). "+
@@ -262,7 +166,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		printf("Makes GIFs smaller without changing how they look, by optimizing frames\n")
 		printf("and LZW compression.\n\n")
 		printf("Start with -O. All levels are lossless. Only the -lossy-* flags change what\n")
-		printf("a viewer sees, and they work with levels 1 to 3.\n\n")
+		printf("a viewer sees, and they work with every level. The -lzw-* flags override the level.\n\n")
 		printf("Options:\n")
 		flags.PrintDefaults()
 	}
@@ -283,25 +187,26 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		return nil, 1
 	}
 
-	animCfg := frames.Config{Concurrency: *concurrency}
-	optimizeFrames, lzwOpts, err := settingsForLevel(*level)
+	libOpts, err := libFlags.Options()
+	if err == nil && *reencodeOnly {
+		err = checkReencodeOnly(flags)
+	}
 	if err != nil {
 		printf("error: %v\n", err)
 		return nil, 1
 	}
-
-	if lossyTargetSize != 0 && !optimizeFrames {
-		printf("error: -lossy-target-size needs -O 1 or higher\n")
+	encOpts, err := libOpts.EncoderOptions()
+	if err != nil {
+		printf("error: %v\n", err)
 		return nil, 1
 	}
-
-	if *lossyDither && *lossyMaxColors == 0 && lossyTargetSize == 0 {
-		printf("error: -lossy-dither needs -lossy-max-colors or -lossy-target-size\n")
-		return nil, 1
+	animCfg, lzwOpts := libOpts.FramesConfig(), *encOpts.LZW
+	if *reencodeOnly {
+		lzwOpts = reencodeOnlyLZW()
 	}
 
-	// Explicitly set flags override the level. Visit visits only flags that were
-	// set.
+	// Explicitly set flags override the level or -reencode-only. Visit visits only
+	// flags that were set.
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "disable-compress-check":
@@ -310,24 +215,6 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 			animCfg.DisableTransparencyBetweenFrames = *disableTransparency
 		case "disable-disposal-selection":
 			animCfg.DisableDisposalSelection = *disableDisposalSelection
-		case "lossy-force-transparent":
-			animCfg.LossyForceTransparentColor = *lossyForceTransparent
-		case "lossy-crop":
-			animCfg.LossyCrop = image.Rectangle(lossyCrop)
-		case "lossy-max-width":
-			animCfg.LossyMaxWidth = *lossyMaxWidth
-		case "lossy-max-height":
-			animCfg.LossyMaxHeight = *lossyMaxHeight
-		case "lossy-max-colors":
-			animCfg.LossyMaxColors = *lossyMaxColors
-		case "lossy-dither":
-			animCfg.LossyDither = *lossyDither
-		case "lossy-drop-frames":
-			animCfg.LossyDropFrames = *lossyDropFrames
-		case "lossy-color-tolerance":
-			animCfg.LossyColorTolerance = *lossyColor
-		case "lossy-transparency-tolerance":
-			animCfg.LossyTransparencyTolerance = *lossyTolerance
 		case "max-pixels":
 			animCfg.MaxPixels = *maxPixels
 		case "lzw-alignment":
@@ -357,12 +244,12 @@ func parseArgs(args []string, stderr io.Writer) (*options, int) {
 		inputs: inputs,
 		output: *output,
 		settings: settings{
-			optimizeFrames: optimizeFrames,
+			optimizeFrames: !*reencodeOnly,
 			frames:         animCfg,
 			lzw:            lzwOpts,
-			concurrency:    *concurrency,
+			concurrency:    libOpts.Concurrency,
 			verify:         *verify,
-			targetSize:     int(lossyTargetSize),
+			targetSize:     libOpts.LossyTargetSize,
 		},
 	}, 0
 }
@@ -419,8 +306,8 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 			return err
 		}
 		var steps []string
-		if r := cropFlag(cfg.frames.LossyCrop); r != (cropFlag{}) {
-			steps = append(steps, "cropped to "+r.String())
+		if r := cfg.frames.LossyCrop; r != (image.Rectangle{}) {
+			steps = append(steps, fmt.Sprintf("cropped to %d,%d+%dx%d", r.Min.X, r.Min.Y, r.Dx(), r.Dy()))
 		}
 		if cfg.frames.LossyMaxWidth != 0 || cfg.frames.LossyMaxHeight != 0 {
 			steps = append(steps, fmt.Sprintf("scaled to %dx%d", reference.Config.Width, reference.Config.Height))
@@ -450,7 +337,7 @@ func processFile(stdout, stderr io.Writer, inputPath, outPath string, cfg settin
 	}
 
 	if !cfg.optimizeFrames {
-		printf("      Skipped at this optimization level; the frames are re-encoded as they came in\n")
+		printf("      Skipped; the frames are re-encoded as they came in\n")
 	} else {
 		framesBefore := len(g.Image)
 		if err := frames.Optimize(ctx, g, cfg.frames); err != nil {

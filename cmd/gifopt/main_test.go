@@ -23,61 +23,66 @@ import (
 	"samuelks.com/gifopt/internal/giftest"
 )
 
-func TestSettingsForLevel(t *testing.T) {
-	t.Run("level 0 skips frame optimization", func(t *testing.T) {
-		optimize, lzw, err := settingsForLevel(levelRepack)
+// Running with no flags must match gifopt.Optimize, and each level the library's.
+func TestLevels(t *testing.T) {
+	parse := func(args ...string) *options {
+		t.Helper()
+		opts, _ := parseArgs(append(args, "in.gif"), io.Discard)
+		if opts == nil {
+			t.Fatalf("%v was rejected", args)
+		}
+		return opts
+	}
+	if !reflect.DeepEqual(parse(), parse("-O", strconv.Itoa(int(gifopt.LevelBalanced)))) {
+		t.Error("the default is not LevelBalanced")
+	}
+	for level := gifopt.LevelFast; level <= gifopt.LevelThorough; level++ {
+		got := parse("-O", strconv.Itoa(int(level)))
+		want, err := gifopt.Options{Level: level}.EncoderOptions()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if optimize {
-			t.Error("level 0 must not run frame optimization")
+		// DeepEqual rather than ==: LZWOptions carries a Progress func, which makes
+		// it uncomparable. Both are nil here, which DeepEqual accepts.
+		if !got.optimizeFrames || !reflect.DeepEqual(got.lzw, *want.LZW) {
+			t.Errorf("level %d differs from the library:\n got %+v\nwant %+v", level, got.lzw, *want.LZW)
 		}
-		_, fast, err := settingsForLevel(int(gifopt.LevelFast))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if lzw.AlignmentPositions >= fast.AlignmentPositions {
-			t.Errorf("level 0 searches %d positions, not fewer than level 1's %d",
-				lzw.AlignmentPositions, fast.AlignmentPositions)
-		}
-	})
+	}
+}
 
-	t.Run("levels 1 to 3 are the library's", func(t *testing.T) {
-		for level := levelRepack + 1; level <= levelThorough; level++ {
-			optimize, lzw, err := settingsForLevel(level)
-			if err != nil {
-				t.Fatalf("level %d: %v", level, err)
-			}
-			if !optimize {
-				t.Errorf("level %d must run frame optimization", level)
-			}
-			want, err := gifopt.Options{Level: gifopt.Level(level)}.EncoderOptions()
-			if err != nil {
-				t.Fatal(err)
-			}
-			// DeepEqual rather than ==: LZWOptions carries a Progress func, which makes
-			// it uncomparable. Both are nil here, which DeepEqual accepts.
-			if !reflect.DeepEqual(lzw, *want.LZW) {
-				t.Errorf("level %d differs from gifopt.Level(%d):\n got %+v\nwant %+v",
-					level, level, lzw, *want.LZW)
-			}
-		}
-	})
+func TestReencodeOnly(t *testing.T) {
+	parse := func(args ...string) (*options, string) {
+		var stderr bytes.Buffer
+		opts, _ := parseArgs(append(args, "in.gif"), &stderr)
+		return opts, stderr.String()
+	}
 
-	t.Run("the default is the library default", func(t *testing.T) {
-		// So that running with no flags matches gifopt.Optimize.
-		if levelDefault != int(gifopt.LevelBalanced) {
-			t.Errorf("default level %d, want %d", levelDefault, gifopt.LevelBalanced)
-		}
-	})
+	got, _ := parse("-reencode-only", "-lzw-alignment-positions", "33")
+	lzw := reencodeOnlyLZW()
+	lzw.AlignmentPositions = 33
+	if want := (settings{lzw: lzw}); got == nil || !reflect.DeepEqual(got.settings, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
 
-	t.Run("unknown levels are rejected", func(t *testing.T) {
-		for _, level := range []int{-1, levelThorough + 1, 99} {
-			if _, _, err := settingsForLevel(level); err == nil {
-				t.Errorf("level %d was accepted", level)
-			}
+	fast, err := gifopt.Options{Level: gifopt.LevelFast}.EncoderOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := reencodeOnlyLZW().AlignmentPositions; n >= fast.LZW.AlignmentPositions {
+		t.Errorf("searches %d positions, not fewer than level 1's %d", n, fast.LZW.AlignmentPositions)
+	}
+
+	for _, args := range [][]string{
+		{"-O", "2"}, {"-lossy-max-colors", "16"}, {"-lossy-target-size", "9K"}, {"-disable-transparency"},
+	} {
+		opts, stderr := parse(append(args, "-reencode-only")...)
+		if opts != nil || !strings.Contains(stderr, "does not work with "+args[0]) {
+			t.Errorf("%v: want an error naming the flag, got %q", args, stderr)
 		}
-	})
+	}
+	if opts, stderr := parse("-reencode-only=false", "-O", "3"); opts == nil {
+		t.Errorf("-reencode-only=false was not ignored: %s", stderr)
+	}
 }
 
 // allFlags sets every flag to a value that differs from its default at -O 1, with the
@@ -87,7 +92,10 @@ var allFlags = []struct {
 	args  []string
 	apply func(*options)
 }{
-	{"O", []string{"-O", "0"}, func(o *options) { o.optimizeFrames, o.lzw, _ = settingsForLevel(levelRepack) }},
+	{"O", []string{"-O", "3"}, func(o *options) {
+		thorough, _ := gifopt.Options{Level: gifopt.LevelThorough}.EncoderOptions()
+		o.lzw = *thorough.LZW
+	}},
 	{"disable-compress-check", []string{"-disable-compress-check"}, func(o *options) { o.frames.DisableFrameCompressibilityCheck = true }},
 	{"disable-transparency", []string{"-disable-transparency"}, func(o *options) { o.frames.DisableTransparencyBetweenFrames = true }},
 	{"disable-disposal-selection", []string{"-disable-disposal-selection"}, func(o *options) { o.frames.DisableDisposalSelection = true }},
@@ -128,7 +136,8 @@ func TestFlagsOverrideLevel(t *testing.T) {
 		return opts
 	}
 
-	covered := map[string]bool{}
+	// TestReencodeOnly covers -reencode-only, which does not work with -O.
+	covered := map[string]bool{"reencode-only": true}
 	for _, tc := range allFlags {
 		covered[tc.name] = true
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,7 +264,7 @@ func TestRunKeepsSmallerInput(t *testing.T) {
 	if err := os.WriteFile(in, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stdout, _ := runCommand(t, 0, "-O", "0", "-o", out, in)
+	stdout, _ := runCommand(t, 0, "-reencode-only", "-o", out, in)
 	if got := read(t, out); !bytes.Equal(got, buf.Bytes()) {
 		t.Errorf("wrote %d bytes, want the %d-byte input unchanged", len(got), buf.Len())
 	}
@@ -282,24 +291,6 @@ func TestRunResizesEvenIfLarger(t *testing.T) {
 	}
 }
 
-func TestSizeFlag(t *testing.T) {
-	for _, tc := range []struct {
-		s    string
-		want int
-	}{{"1", 1}, {"500000", 500000}, {"2k", 2048}, {"500K", 512000}, {"1.5M", 1572864}, {"2m", 2097152}} {
-		var f sizeFlag
-		if err := f.Set(tc.s); err != nil || int(f) != tc.want {
-			t.Errorf("%q is %d, %v, want %d", tc.s, f, err, tc.want)
-		}
-	}
-	for _, s := range []string{"", "K", "0", "0.5", "-5", "5G", "5KB", "NaN", "Inf", "1e300", "9000M"} {
-		var f sizeFlag
-		if err := f.Set(s); err == nil {
-			t.Errorf("%q was accepted as %d", s, f)
-		}
-	}
-}
-
 func TestRunTargetSize(t *testing.T) {
 	in, data := save(t, giftest.Noise())
 	out := filepath.Join(t.TempDir(), "out.gif")
@@ -319,28 +310,12 @@ func TestRunTargetSize(t *testing.T) {
 		t.Errorf("a file that fits was searched:\n%s", stdout)
 	}
 
-	for _, args := range [][]string{{"-lossy-target-size", "20"}, {"-lossy-target-size", "500", "-O", "0"}} {
+	for _, args := range [][]string{{"-lossy-target-size", "20"}, {"-lossy-target-size", "500", "-reencode-only"}} {
 		out := filepath.Join(t.TempDir(), "out.gif")
 		runCommand(t, 1, append(args, "-o", out, in)...)
 		if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%v: an output file was written (stat error: %v)", args, err)
 		}
-	}
-}
-
-func TestCropFlag(t *testing.T) {
-	for _, s := range []string{
-		"", "10", "10,20", "10,20+30", "10,20+30x", "10,20+30x40x", "10,20+30x40 5", "10,20-30x40",
-		"-1,0+5x5", "0,0+0x5", "0,0+5x-5", "0,0+70000x5", "99999999999999999999,0+5x5",
-	} {
-		var c cropFlag
-		if err := c.Set(s); err == nil {
-			t.Errorf("%q was accepted as %v", s, &c)
-		}
-	}
-	var c cropFlag
-	if err := c.Set("10,20+30x40"); err != nil || c.String() != "10,20+30x40" {
-		t.Errorf("got %v, %v", &c, err)
 	}
 }
 
@@ -403,7 +378,7 @@ func TestRunVerifyLossy(t *testing.T) {
 		{[]string{"-lossy-crop", "2,3+8x10"}, "compared to the input cropped to 2,3+8x10\n"},
 		{[]string{"-lossy-crop", "2,3+12x6", "-lossy-max-width", "8", "-lossy-max-colors", "16"}, "cropped to 2,3+12x6 and scaled to 8x4 and reduced to 16 colors"},
 		{[]string{"-lossy-max-height", "9"}, "Screen: 16x16 → 9x9"},
-		{[]string{"-lossy-max-colors", "16", "-O", "0"}, "no visual differences\n"},
+		{[]string{"-reencode-only"}, "no visual differences\n"},
 	} {
 		stdout, _ := runCommand(t, 0, append(tc.args, "-verify", in)...)
 		if !strings.Contains(stdout, tc.want) {
@@ -422,7 +397,7 @@ func TestRunArguments(t *testing.T) {
 		{"help", []string{"-h"}, 0, "Usage: gifopt"},
 		{"no files", nil, 1, "Usage: gifopt"},
 		{"one output for two files", []string{"-o", "x.gif", "a.gif", "b.gif"}, 1, "multiple input files"},
-		{"unknown level", []string{"-O", "9", "a.gif"}, 1, "unknown optimization level 9"},
+		{"unknown level", []string{"-O", "0", "a.gif"}, 2, "want 1 to 3"},
 		{"unknown flag", []string{"-nope", "a.gif"}, 2, "-nope"},
 		{"bad value", []string{"-O", "fast", "a.gif"}, 2, "invalid value"},
 	} {

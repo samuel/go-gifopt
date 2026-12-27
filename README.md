@@ -78,6 +78,16 @@ gifopt -lossy-target-size 500K animation.gif   # as good as fits in 500 KB
 gifdiff a.gif b.gif              # do these two render the same?
 ```
 
+To offer the same settings in your own command, use `gifoptflag`:
+
+```go
+flags := gifoptflag.Register(flag.CommandLine) // samuelks.com/gifopt/gifoptflag
+flag.Parse()
+opts, err := flags.Options()
+// ...
+err = gifopt.OptimizeGIF(ctx, output, g, &opts)
+```
+
 The lossless guarantee
 ----------------------
 
@@ -147,19 +157,19 @@ level changes what the animation looks like:
 
 | Level | Use | Size compared to `-O 3` | Time |
 | --- | --- | --- | --- |
-| `-O 0` | Re-encode only, no frame optimization. Useful as a baseline, not for real use. | +2.2% | 70x faster |
 | `-O 1` | Fast. | +1.0% | 10x faster |
 | `-O 2` | **Balanced, the default.** | +0.07% | 3x faster |
 | `-O 3` | Thorough: the smallest output this encoder produces. | — | — |
+| `-reencode-only` | Not a level. No frame optimization and the least search, as a baseline to compare to and not for real use. | +2.2% | 70x faster |
 
 These figures are totals over an 18-file, 29.4 MB corpus, timed on 10 cores without
 counting decoding. Per file, level 2 is at most 0.15% larger than level 3, and level 1 at
 most 1.7%. Level 1's time is mostly frame optimization, not compression. A coarser search loses
 more on larger frames, while the time it saves does not grow with frame size.
 
-Any flag given explicitly overrides the level. In the library, `Options.Level` accepts
-levels 1 to 3 as `LevelFast`, `LevelBalanced` and `LevelThorough`; level 0 is the same
-as skipping `frames.Optimize`. The finer-grained settings:
+Any `-lzw-*` flag given explicitly overrides the level. In the library, `Options.Level`
+accepts the levels as `LevelFast`, `LevelBalanced` and `LevelThorough`. The finer-grained
+settings:
 
 | Setting | Effect |
 | --- | --- |
@@ -191,6 +201,7 @@ Packages
 | `frames` | The frame optimizer. `Optimize(ctx, g, cfg)` rewrites frames in place; `Scale(g, n)` enlarges every frame by an integer factor, `Downscale(ctx, g, w, h)` shrinks an animation to fit a size, `Crop(g, r)` cuts it to a rectangle, `ReduceColors(ctx, g, n)` reduces an animation to `n` colors, and `DropFrames(ctx, g, n)` drops one of every `n` frames. |
 | `gifenc` | A GIF encoder with optimized LZW. `EncodeAll(ctx, w, g, opts)` and `Encode(ctx, w, m, opts)` mirror `image/gif`, plus a context; `Options` adds the LZW search settings, concurrency and progress reporting. |
 | `gifdiff` | Compares two GIFs by what they render, not how they are structured, and merges consecutive frames that look identical. The optimizer's tests use it to check the output. |
+| `gifoptflag` | Command-line flags for `gifopt.Options`, for other programs that write GIFs. `Register(fs)` adds `-O`, `-concurrency` and the `-lossy-*` flags to a `flag.FlagSet` |
 | `cmd/gifopt` | Runs the optimizer and the encoder on one or more files and reports how much each step saved. `-verify` checks the result with gifdiff. |
 | `cmd/gifdiff` | Reports visual differences between two GIFs. |
 
